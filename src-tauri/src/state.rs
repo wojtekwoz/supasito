@@ -9,6 +9,8 @@ use crate::{agent, devserver, models::Catalogue, sites::Site};
 #[serde(rename_all = "camelCase", default)]
 pub struct Persisted {
     pub sites: Vec<Site>,
+    /// Private review notes belong to the app, never to the folder being published.
+    pub annotations: Vec<serde_json::Value>,
     pub claude_path: Option<String>,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
@@ -45,6 +47,7 @@ impl Default for Persisted {
     fn default() -> Self {
         Self {
             sites: Vec::new(),
+            annotations: Vec::new(),
             claude_path: None,
             model: None,
             permission_mode: None,
@@ -421,6 +424,15 @@ mod tests {
         assert!(!back.updates_enabled);
         assert_eq!(back.update_checked_at, 1_700_000_000_000);
         assert_eq!(back.update_skipped.as_deref(), Some("0.2.0"));
+    }
+
+    #[test]
+    fn review_notes_default_and_round_trip() {
+        let mut p: Persisted = serde_json::from_str(r#"{"sites":[]}"#).unwrap();
+        assert!(p.annotations.is_empty());
+        p.annotations.push(serde_json::json!({"siteId": "a", "comment": "Review me"}));
+        let back: Persisted = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.annotations, p.annotations);
     }
 
     /// A site saved before favourites loads unstarred with `last_opened` 0; a starred one survives the round trip.

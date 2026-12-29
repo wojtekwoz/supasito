@@ -1,5 +1,7 @@
+import { memoryFields, readMemory, writeMemory } from "../memory";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useStore } from "./store";
+import { useDev, useDevLogOfCurrentSite, useStore } from "./store";
+import { publishChecks } from "../publishChecks";
 import { Branch, Check, Chevron, Folder, Plus, Shield, Sparkle } from "../ui/Icons";
 import { Checklist, nodeTooOld } from "./Checklist";
 import { PlanRows } from "./Usage";
@@ -256,6 +258,13 @@ const isPush = (cmd: string | null | undefined) => /^\s*git\s+push\b/.test(cmd ?
 
 export function PublishDialog() {
   const p = useStore((s) => s.publish);
+  const dev = useDev();
+  const logs = useDevLogOfCurrentSite();
+  const route = useStore((s) => s.previewPath);
+  const viewed = useStore((s) => s.viewed);
+  const annotations = useStore((s) => s.annotations);
+  const audit = useStore((s) => s.audit);
+  const send = useStore((s) => s.send);
   const setPublishOpen = useStore((s) => s.setPublishOpen);
   const site = useStore((s) => s.sites.find((x) => x.id === s.currentSiteId) ?? null);
   const git = useStore((s) => (s.currentSiteId ? s.git[s.currentSiteId] : null));
@@ -277,10 +286,11 @@ export function PublishDialog() {
     setEditing(!site?.publish && !site?.preview);
     setProd(site?.publish ?? "");
     setPrev(site?.preview ?? "");
-    setTarget(site?.preview ? p.target : "production");
+    setTarget(!site?.preview ? "production" : !site.publish ? "preview" : p.target);
     setMessage(lastPrompt.split("\n")[0].slice(0, 72) || "Update site");
   }, [p.open, site?.publish, site?.preview]);
   if (!p.open) return null;
+  const gate = publishChecks({ dev, logs, viewed, route, audit, notes: annotations.filter((a) => a.siteId === site?.id) });
   const changed = git?.changed ?? 0;
   const canCommit = !!git?.isGit && changed > 0;
   const canPush = !!git?.remote;
@@ -296,7 +306,7 @@ export function PublishDialog() {
   const cmdFor = (t: "preview" | "production") => (t === "preview" ? site?.preview : site?.publish);
   return (
     <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !p.running) setPublishOpen(false); }}>
-      <div className="modal">
+      <div className="modal publish-dialog">
         <h2>{title}</h2>
         {phase === "editing" && (
           <>
@@ -321,6 +331,14 @@ export function PublishDialog() {
                 </button>
               ))}
             </div>
+            <div className="preflight">
+              <strong>Pre-Publish Check</strong>
+              {gate.rows.map((row) => (
+                <div className="review-check" key={row.label}>
+                  <span className={cx("status-dot", row.tone)} />{row.label}<small>{row.detail}</small>
+                </div>
+              ))}
+            </div>
             {git?.isGit && (
               <div className="opts">
                 <label className={canCommit ? "" : "muted"}><input type="checkbox" disabled={!canCommit} checked={canCommit && commit} onChange={(e) => setCommit(e.target.checked)} /> {canCommit ? `Commit ${changed} changed file${changed === 1 ? "" : "s"} first` : "Nothing to commit"}</label>
@@ -331,7 +349,12 @@ export function PublishDialog() {
             <div className="foot">
               <button className="btn ghost" onClick={() => setEditing(true)} style={{ marginRight: "auto" }}>Change commands</button>
               <button className="btn" onClick={() => setPublishOpen(false)}>Cancel</button>
-              <button className="btn primary" autoFocus disabled={!cmdFor(target)} onClick={go}>{target === "preview" ? "Publish preview" : "Publish to production"}</button>
+              {gate.warning && <button className="btn primary" disabled={session?.busy} onClick={() => {
+                setPublishOpen(false); void send(gate.prompt, gate.review);
+              }}>{session?.busy ? "Agent working…" : "Fix with agent"}</button>}
+              <button className={gate.warning ? "btn" : "btn primary"} autoFocus={!gate.warning} disabled={!cmdFor(target)} onClick={go}>
+                {gate.warning ? "Publish anyway" : target === "preview" ? "Publish preview" : "Publish to production"}
+              </button>
             </div>
           </>
         )}
@@ -407,25 +430,49 @@ export function EnvDialog() {
 
 export function RulesDialog() {
   const r = useStore((s) => s.rules);
+  if (!r.open) return null;
+  return <MemoryEditor key={r.loading ? "loading" : "loaded"} />;
+}
+
+function MemoryEditor() {
+  const r = useStore((s) => s.rules);
   const closeRules = useStore((s) => s.closeRules);
   const saveRules = useStore((s) => s.saveRules);
-  const site = useStore((s) => s.sites.find((x) => x.id === s.currentSiteId) ?? null);
-  const [text, setText] = useState("");
-  useEffect(() => { if (r.open && !r.loading) setText(r.text); }, [r.open, r.loading, r.text]);
-  if (!r.open) return null;
-  const dirty = text !== r.text;
+  const site = useStore((s) => s.sites.find((x) => x.id === s.currentSiteId));
+  const [raw, setRaw] = useState(false);
+  const [text, setText] = useState(r.text);
+  const [fields, setFields] = useState(() => readMemory(r.text));
+  const content = raw ? text : writeMemory(text, fields);
+  const disabled = r.saving || r.loading || r.readFailed || content === r.text;
+  const toggle = (showRaw: boolean) => {
+    if (showRaw === raw) return;
+    if (showRaw) setText(content);
+    else setFields(readMemory(text));
+    setRaw(showRaw);
+  };
   return (
     <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !r.saving) closeRules(); }}>
-      <div className="modal wide">
-        <h2>Site rules · {site?.name}</h2>
-        <p style={{ margin: 0, color: "var(--ink-2)", fontSize: 12.5 }}>This is the site's <code>CLAUDE.md</code>. Claude reads it before every change: voice, brand, what not to touch. Plain text, Markdown headings help.</p>
-        {r.loading ? <div className="log">Loading…</div> : (
-          <textarea className="rules" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === "s") { e.preventDefault(); void saveRules(text); } }} />
-        )}
+      <div className="modal memory-dialog" role="dialog" aria-label="Site Memory" onKeyDown={(e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === "s") { e.preventDefault(); if (!disabled) void saveRules(content); }
+      }}>
+        <h2>Site Memory · {site?.name}</h2>
+        <p>Claude and Codex use these notes from <code>CLAUDE.md</code> in your site folder. Keep private details out of this file.</p>
+        <div className="tabs">
+          <button className={!raw ? "on" : ""} aria-pressed={!raw} onClick={() => toggle(false)}>Guided Memory</button>
+          <button className={raw ? "on" : ""} aria-pressed={raw} onClick={() => toggle(true)}>Raw Rules</button>
+        </div>
+        {r.loading ? <div className="log">Loading…</div> : !r.readFailed && (raw ? (
+          <textarea aria-label="Raw Rules" className="rules" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />
+        ) : memoryFields.map(([name, hint], i) => (
+          <label key={name}>{name}
+            <textarea className="text-input" rows={2} placeholder={hint} value={fields[i] ?? ""}
+              onChange={(e) => setFields(fields.map((value, j) => i === j ? e.target.value : value))} />
+          </label>
+        )))}
         {r.error && <div className="err">{r.error}</div>}
         <div className="foot">
           <button className="btn ghost" disabled={r.saving} onClick={closeRules}>Cancel</button>
-          <button className="btn primary" disabled={r.saving || r.loading || !dirty} onClick={() => void saveRules(text)}>{r.saving ? "Saving…" : "Save"}</button>
+          <button className="btn primary" disabled={disabled} onClick={() => void saveRules(content)}>{r.saving ? "Saving…" : "Save"}</button>
         </div>
       </div>
     </div>

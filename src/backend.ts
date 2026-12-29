@@ -1,10 +1,18 @@
+import type { Annotation } from "./annotations";
+import { auditAgentReadiness, type Audit, type ReadinessSources } from "./agentReady";
 import type {
   Attachment, Catalogue, DeviceCode, DevInfo, EventName, GitStatus, EnvNeeds, PublishResult, PublishTarget, RepoInfo, RepoLookup, RestoreReport, SyncStatus, Selection, SessionInfo, SessionOverrides, Settings, Site, Toolchain, UpdateInfo,
 } from "./types";
 
 export type Unlisten = () => void;
 
+/** The browser simulates these changes on turn completion. Both native agents receive the prompt itself. */
+export type ReviewTask = { noteIds?: string[]; readiness?: boolean; checkViews?: boolean };
+
 export interface Backend {
+  reviewNotes(): Promise<Annotation[]>;
+  saveReviewNotes(notes: Annotation[]): Promise<void>;
+  auditAgentReadiness(siteId: string): Promise<Audit>;
   settingsGet(): Promise<Settings>;
   settingsSet(patch: Settings): Promise<void>;
   toolchainCheck(): Promise<Toolchain>;
@@ -68,7 +76,7 @@ export interface Backend {
   /** Mid-session control requests (Claude Code 2.1.257: `set_model`, `apply_flag_settings`). Both resolve with the request id; a rejection arrives later as `agent://control_error`. */
   agentSetModel(sessionId: string, model: string): Promise<string>;
   agentApplySettings(sessionId: string, settings: Record<string, unknown>): Promise<string>;
-  agentSend(sessionId: string, text: string, selection: Selection | null, images: Attachment[]): Promise<void>;
+  agentSend(sessionId: string, text: string, selection: Selection | null, images: Attachment[], review?: ReviewTask): Promise<void>;
   siteSetPublish(siteId: string, command: string, key: "publish" | "preview"): Promise<Site>;
   agentRespond(sessionId: string, requestId: string, response: unknown): Promise<void>;
   agentInterrupt(sessionId: string): Promise<void>;
@@ -95,6 +103,9 @@ async function tauriBackend(): Promise<Backend> {
   const { listen } = await import("@tauri-apps/api/event");
   const { openUrl, revealItemInDir } = await import("@tauri-apps/plugin-opener");
   return {
+    reviewNotes: () => invoke("review_notes"),
+    saveReviewNotes: (notes) => invoke("save_review_notes", { notes }),
+    auditAgentReadiness: async (siteId) => auditAgentReadiness(await invoke<ReadinessSources>("site_readiness_sources", { siteId })),
     settingsGet: () => invoke("settings_get"),
     settingsSet: (patch) => invoke("settings_set", { patch }),
     toolchainCheck: () => invoke("toolchain_check"),

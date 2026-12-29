@@ -137,9 +137,28 @@
     if (!active) { box.style.display = 'none'; hoverEl = null; }
   }
 
+  // Only watch page geometry while the host is drawing pins.
+  let reviewObserver = null;
+  const reportSize = () => post({ type: 'review-size', height: Math.max(document.documentElement.scrollHeight, innerHeight), scroll: scrollY });
+  const review = (on) => {
+    reviewObserver?.disconnect();
+    window.removeEventListener('scroll', reportSize);
+    if (!on) return;
+    reviewObserver = new ResizeObserver(reportSize);
+    reviewObserver.observe(document.documentElement);
+    window.addEventListener('scroll', reportSize);
+    reportSize();
+  };
+
   window.addEventListener('message', (e) => {
     const d = e.data;
     if (!d || d.source !== 'open-host') return;
+    if (d.type === 'review') review(d.active);
+    if (d.type === 'review-scroll') window.scrollBy(0, d.delta);
+    if (d.type === 'review-target') {
+      const el = document.elementFromPoint(d.x, d.y);
+      if (el) post({ type: 'review-target', id: d.id, selector: cssPath(el), label: (el.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 100) });
+    }
     if (d.type === 'pick') setActive(d.active);
     if (d.type === 'navigate' && typeof d.path === 'string') location.assign(d.path);
     if (d.type === 'reload') location.reload();

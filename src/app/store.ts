@@ -1,5 +1,7 @@
 import { create } from "zustand";
-import { backend, type Backend } from "../backend";
+import type { Audit } from "../agentReady";
+import type { Annotation } from "../annotations";
+import { backend, type Backend, type ReviewTask } from "../backend";
 import type { Attachment, Catalogue, ClaudeStatus, CloneError, CloneProgress, DeviceCode, DevInfo, EnvNeeds, GitStatus, PermissionRequest, PublishTarget, RepoInfo, RepoLookup, RepoRef, Selection, SessionInfo, SessionOverrides, Settings, Site, SyncStatus, Toolchain, UpdateInfo } from "../types";
 import { addNotice, addPermission, addUser, applyFs, applyMessage, backendOf, concatSegments, emptySession, expirePermissions, handoffItem, handoffText, markUndone, parseRateLimit, resetProcessCost, settlePermission, type PlanWindow, type Segment, type SessionState } from "../agent/transcript";
 import { applyCodexMessage, parseCodexRateLimits } from "../agent/codex";
@@ -56,7 +58,7 @@ type PublishState = { open: boolean; running: boolean; log: string[]; url: strin
 /** The private settings dialog: secrets an example env file lists that this Mac lacks. */
 type EnvState = { open: boolean; siteId: string | null; needs: EnvNeeds | null; saving: boolean; error: string | null };
 type DiffState = { open: boolean; loading: boolean; files: string[]; text: string; error: string | null };
-type RulesState = { open: boolean; loading: boolean; saving: boolean; text: string; error: string | null };
+type RulesState = { readFailed?: boolean; open: boolean; loading: boolean; saving: boolean; text: string; error: string | null };
 /** The preview card's "Get this site ready" (install) run. */
 type NewSiteState = { running: boolean; log: string[]; error: string | null };
 /** The Add a site dialog (PLAN §8e): one field that takes a name for a new site or a pasted repository link. */
@@ -171,6 +173,17 @@ export type Store = {
   git: Record<string, GitStatus>;
   selection: Selection | null;
   attachments: Attachment[];
+  audit: Audit | null;
+  auditError: boolean;
+  memoryActive: boolean;
+  annotations: Annotation[];
+  annotating: boolean;
+  viewed: Partial<Record<Device, boolean>>;
+  refreshAudit: () => Promise<void>;
+  setAnnotating: (on: boolean) => void;
+  addNote: (note: Annotation) => void;
+  updateNote: (id: string, status: Annotation["status"] | "delete") => void;
+  recordView: (device: Device) => void;
   picking: boolean;
   previewPath: string;
   previewTitle: string;
@@ -250,7 +263,7 @@ export type Store = {
   cancelGithubSignIn: () => void;
   newSession: () => void;
   openSession: (id: string, forSiteId?: string) => Promise<void>;
-  send: (text: string) => Promise<void>;
+  send: (text: string, review?: ReviewTask) => Promise<void>;
   respondPermission: (sessionId: string, requestId: string, response: unknown, status: "allowed" | "denied") => Promise<void>;
   interrupt: () => Promise<void>;
   stopSession: (id: string) => Promise<void>;
@@ -325,20 +338,7 @@ let api: Backend;
 let initStarted = false;
 let sending = false;
 
-const RULES_TEMPLATE = `# This site
-
-Notes Claude reads before every change. Keep them short and true.
-
-## Brand
-- Voice: plain, confident, short sentences.
-- Type: one display face for headlines, a system sans for everything else.
-- Colours: keep to the tokens; no new colours without asking.
-
-## Conventions
-- One component per section. Small, direct edits.
-- Do not add dependencies unless asked.
-- Never start the dev server; Supasito runs it.
-`;
+let auditSeq = 0;
 const now = () => Date.now();
 /** Explain a failed publish command from its output: most first failures are a hosting CLI that isn't signed in or installed. */
 function publishFailure(cmd: string, code: number | null | undefined, log: string[]): string {
@@ -425,6 +425,12 @@ export const useStore = create<Store>((set, get) => ({
   git: {},
   selection: null,
   attachments: [],
+  audit: null,
+  auditError: false,
+  memoryActive: false,
+  annotations: [],
+  annotating: false,
+  viewed: {},
   picking: false,
   previewPath: "/",
   previewTitle: "",
@@ -462,8 +468,8 @@ export const useStore = create<Store>((set, get) => ({
       api = await backend();
       // The toolchain check runs `claude auth status`, `node --version` etc.; don't hold the window on it.
       const toolsP = api.toolchainCheck().then((tools) => set({ tools, claude: tools.claude })).catch((e) => get().showToast(`Could not check the tools on this Mac: ${e}`));
-      const [settings, sites, running] = await Promise.all([api.settingsGet(), api.sitesList(), api.agentRunning()]);
-      set({ settings, sites, addSite: emptyAddSite(settings), running: Object.fromEntries(running.map((r) => [r.sessionId, true])) });
+      const [settings, sites, running, annotations] = await Promise.all([api.settingsGet(), api.sitesList(), api.agentRunning(), api.reviewNotes()]);
+      set({ settings, sites, annotations, addSite: emptyAddSite(settings), running: Object.fromEntries(running.map((r) => [r.sessionId, true])) });
       // The cached catalogue now (instant); the live `model/list` comes with the first site (through its app-server, so
       // no second Codex process just to list), on Recheck, and whenever the cache is an hour old.
       await get().refreshModels(false);
@@ -476,7 +482,7 @@ export const useStore = create<Store>((set, get) => ({
         set({ updateProgress: total ? Math.min(1, got / total) : null });
       });
 
-      await api.on("agent://message", ({ sessionId, message }) => {
+      await api.on("agent://message", ({ sessionId, message, resolvedNotes }) => {
         const st = get();
         if (message?.type === "control_response") {
           // our own request was answered; an error came first as agent://control_error and has been handled there
@@ -502,6 +508,10 @@ export const useStore = create<Store>((set, get) => ({
         if (message?.type === "result" || message?.method === "turn/completed") {
           const siteId = st.sites.find((s) => (st.sessions[s.id] ?? []).some((x) => x.id === sessionId))?.id ?? st.currentSiteId;
           if (siteId) void get().refreshGit(siteId);
+          if (siteId === get().currentSiteId) void get().refreshAudit();
+          // Only the browser simulation reports completion of specific notes. Real edits need human review.
+          if (resolvedNotes?.length) set({ annotations: get().annotations.map((a) =>
+            a.siteId === siteId && resolvedNotes.includes(a.id) ? { ...a, status: "resolved" } : a) });
           // A turn may have made the site previewable (the setup task, or an install Claude ran): look again.
           const site = siteId ? get().sites.find((s) => s.id === siteId) : undefined;
           if (site && (!site.dev || site.needsInstall)) void get().redetectSite(site.id);
@@ -598,7 +608,11 @@ export const useStore = create<Store>((set, get) => ({
     if (!site) return;
     const previous = get().currentSiteId;
     const gen = ++selectGen;
-    set({ currentSiteId: id, selection: null, picking: false, previewPath: "/", previewTitle: "", devLogOpen: false, siteMenuOpen: false, sites: get().sites.map((s) => (s.id === id ? { ...s, lastOpened: Date.now() } : s)) });
+    set({ currentSiteId: id, selection: null, picking: false, annotating: false, viewed: {}, audit: null, auditError: false, memoryActive: false, previewPath: "/", previewTitle: "", devLogOpen: false, siteMenuOpen: false, sites: get().sites.map((s) => (s.id === id ? { ...s, lastOpened: Date.now() } : s)) });
+    void get().refreshAudit();
+    void api.siteReadText(id, "CLAUDE.md").then((text) => {
+      if (selectGen === gen) set({ memoryActive: !!text.trim() });
+    }).catch(() => {});
     void api.siteOpened(id).catch(() => {});
     // Stop the dev server of the site we are leaving unless one of its sessions is still working.
     if (previous && previous !== id) {
@@ -660,7 +674,7 @@ export const useStore = create<Store>((set, get) => ({
     await stopDevServer(id);
     await api.siteRemove(id);
     const sites = get().sites.filter((s) => s.id !== id);
-    set({ sites });
+    set({ sites, annotations: get().annotations.filter((a) => a.siteId !== id) });
     if (get().currentSiteId === id) {
       if (sites[0]) await get().selectSite(sites[0].id); else set({ currentSiteId: null, currentSessionId: null });
     }
@@ -844,15 +858,17 @@ export const useStore = create<Store>((set, get) => ({
     }
   },
 
-  async send(text) {
+  async send(text, review) {
     const st = get();
     const siteId = st.currentSiteId;
     if (!siteId || !text.trim() || sending) return;
     sending = true;
     let sessionId = st.currentSessionId ?? DRAFT;
-    const selection = st.selection;
-    const attachments = st.attachments;
-    set({ selection: null, attachments: [], picking: false });
+    // Toolbar requests must not send an unfinished draft's screenshot or selection.
+    const selection = review ? null : st.selection;
+    const attachments = review ? [] : st.attachments;
+    if (review) set({ picking: false, annotating: false, panelMin: false });
+    else set({ selection: null, attachments: [], picking: false });
     try {
       if (sessionId === DRAFT) {
         const draft = st.transcripts[DRAFT] ?? emptySession();
@@ -881,7 +897,7 @@ export const useStore = create<Store>((set, get) => ({
       addUser(cur, text.trim(), selection, attachments);
       get().transcripts[sessionId] = cur;
       set({ transcripts: bump(get().transcripts, sessionId) });
-      await api.agentSend(sessionId, text.trim(), selection, attachments);
+      await api.agentSend(sessionId, text.trim(), selection, attachments, review);
       const list = (get().sessions[siteId] ?? []).map((s) => (s.id === sessionId ? { ...s, lastModified: now(), messageCount: s.messageCount + 1 } : s));
       set({ sessions: { ...get().sessions, [siteId]: list } });
     } catch (e) {
@@ -889,7 +905,7 @@ export const useStore = create<Store>((set, get) => ({
       addNotice(cur, String(e), "error");
       cur.busy = false;
       get().transcripts[sessionId] = cur;
-      set({ transcripts: bump(get().transcripts, sessionId), selection, attachments });
+      set({ transcripts: bump(get().transcripts, sessionId), ...(!review && { selection, attachments }) });
     } finally {
       sending = false;
     }
@@ -967,6 +983,7 @@ export const useStore = create<Store>((set, get) => ({
     if (!r) return;
     set({ sync: { ...get().sync, [siteId]: r } });
     if (r.state !== "updated") return;
+    if (get().currentSiteId === siteId) void get().refreshAudit();
     get().showToast(`Brought in ${r.behind} change${r.behind === 1 ? "" : "s"} from GitHub.`);
     void get().refreshGit(siteId);
     try {
@@ -1050,6 +1067,7 @@ export const useStore = create<Store>((set, get) => ({
       const parts = [r.restored.length && `restored ${n(r.restored.length, "file")}`, r.deleted.length && `removed ${n(r.deleted.length, "new file")}`, r.skipped.length && `left ${n(r.skipped.length, "untracked file")} as is`].filter(Boolean);
       get().showToast(parts.length ? parts.join(", ").replace(/^./, (c) => c.toUpperCase()) : "Nothing to restore");
       void get().refreshGit(siteId);
+      void get().refreshAudit();
     } catch (e) { get().showToast(String(e)); }
   },
   previewEvent(kind, detail) { void api?.previewEvent(kind, detail).catch(() => {}); },
@@ -1078,11 +1096,28 @@ export const useStore = create<Store>((set, get) => ({
       set({ sites: get().sites.map((s) => (s.id === siteId ? site : s)) });
     } catch (e) { get().showToast(String(e)); }
   },
-  setPicking(on) { set({ picking: on }); },
+  async refreshAudit() {
+    const id = get().currentSiteId;
+    if (!id) return;
+    const seq = ++auditSeq;
+    const audit = await api.auditAgentReadiness(id).catch(() => null);
+    if (seq === auditSeq && get().currentSiteId === id) set({ audit, auditError: !audit });
+  },
+  setAnnotating(on) { set({ annotating: on, picking: false }); },
+  addNote(note) { set({ annotations: [...get().annotations, note] }); },
+  updateNote(id, status) {
+    const notes = get().annotations;
+    set({ annotations: status === "delete" ? notes.filter((a) => a.id !== id) : notes.map((a) => a.id === id ? { ...a, status } : a) });
+  },
+  recordView(device) { set({ viewed: { ...get().viewed, [device]: true } }); },
+  setPicking(on) { set({ picking: on, ...(on && { annotating: false }) }); },
   // A picked element lands in the composer, so a minimised panel comes back for it.
   setSelection(sel) { set({ selection: sel, picking: false, ...(sel ? { panelMin: false } : {}) }); },
-  setPreviewPath(path) { set({ previewPath: path.startsWith("/") ? path : "/" + path }); },
-  setPreviewInfo(path, title) { set({ previewPath: path || "/", previewTitle: title }); },
+  setPreviewPath(path) {
+    const previewPath = path.startsWith("/") ? path : "/" + path;
+    if (previewPath !== get().previewPath) set({ previewPath, viewed: {} });
+  },
+  setPreviewInfo(path, title) { get().setPreviewPath(path); set({ previewTitle: title }); },
   setDevice(d) { set({ device: d }); },
   // Entering full-width mode always shows the panel: a minimised one is easy to miss.
   setPreviewFull(on) { set({ previewFull: on, ...(on ? { panelMin: false } : {}) }); },
@@ -1108,11 +1143,15 @@ export const useStore = create<Store>((set, get) => ({
   async openRules() {
     const siteId = get().currentSiteId;
     if (!siteId) return;
-    set({ rules: { open: true, loading: true, saving: false, text: "", error: null } });
+    const request = { open: true, loading: true, saving: false, text: "", error: null };
+    set({ rules: request });
     try {
       const text = await api.siteReadText(siteId, "CLAUDE.md");
-      set({ rules: { ...get().rules, loading: false, text: text || RULES_TEMPLATE } });
-    } catch (e) { set({ rules: { ...get().rules, loading: false, error: String(e) } }); }
+      if (get().rules !== request || get().currentSiteId !== siteId) return;
+      set({ rules: { ...request, loading: false, text }, memoryActive: !!text.trim() });
+    } catch (e) {
+      if (get().rules === request) set({ rules: { ...request, loading: false, readFailed: true, error: String(e) } });
+    }
   },
   closeRules() { set({ rules: { ...get().rules, open: false } }); },
   async saveRules(text) {
@@ -1121,8 +1160,8 @@ export const useStore = create<Store>((set, get) => ({
     set({ rules: { ...get().rules, saving: true, error: null } });
     try {
       await api.siteWriteText(siteId, "CLAUDE.md", text);
-      set({ rules: { ...get().rules, open: false, saving: false, text } });
-      get().showToast("Site rules saved. New sessions pick them up; a running session sees them on its next turn.");
+      set({ rules: { ...get().rules, open: false, saving: false, text }, memoryActive: !!text.trim() });
+      get().showToast("Site Memory saved in CLAUDE.md.");
       void get().refreshGit(siteId);
     } catch (e) { set({ rules: { ...get().rules, saving: false, error: String(e) } }); }
   },
@@ -1221,6 +1260,7 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   openPublish() {
+    void get().refreshAudit();
     set({ publish: { open: true, running: false, log: [], url: null, error: null, cancelled: false, target: get().publish.target, step: "", done: false, behind: false } });
   },
   async runPublish(target, opts) {
@@ -1355,6 +1395,16 @@ export const useStore = create<Store>((set, get) => ({
     if (v) await api.updateDismiss(v).catch(() => {});
   },
 }));
+
+// Serialize quick successive edits so an older write cannot resurrect a deleted note.
+let noteWrite = Promise.resolve();
+useStore.subscribe((state, previous) => {
+  if (!previous.ready || state.annotations === previous.annotations) return;
+  const notes = state.annotations;
+  noteWrite = noteWrite.then(() => api.saveReviewNotes(notes)).catch(() => {
+    state.showToast("Couldn’t save the review notes. They’re still available in this window.");
+  });
+});
 
 const NO_SESSIONS: SessionInfo[] = [];
 const NO_LINES: string[] = [];

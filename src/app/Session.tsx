@@ -3,7 +3,7 @@ import { DRAFT, useSession, useSessionsOfCurrentSite, useSite, useStore } from "
 import { retryText, type Item, type SessionState } from "../agent/transcript";
 import { EFFORT_HINTS, baseModel, codexDefault, effortsFor, isCodexModel, isEffort, modelShort, supportsFast } from "../models";
 import { Markdown } from "../ui/Markdown";
-import { Bubble, Collapse, Crosshair, Doc, Globe, Minus, Pen, Robot, Search, Send, Signal, Sparkle, Stop, Terminal, X } from "../ui/Icons";
+import { Book, Bubble, Collapse, Crosshair, Doc, Globe, Minus, Pen, Robot, Search, Send, Signal, Sparkle, Stop, Terminal, X } from "../ui/Icons";
 import { cx, fmtDuration, relPath } from "../util";
 import { PermissionCard, QuestionCard } from "./Approval";
 import { Checklist, agentBlocked, claudeUsable, codexUsable, toolsMissing, toolsWarn } from "./Checklist";
@@ -25,6 +25,8 @@ export function SessionPane() {
   // a draft that continues a conversation on the other agent is still that conversation
   const draftContinues = useStore((s) => (s.currentSessionId === DRAFT ? s.transcripts[DRAFT]?.overrides.continues ?? null : null));
   const shownId = currentSessionId === DRAFT ? draftContinues : currentSessionId;
+  const openRules = useStore((s) => s.openRules);
+  const memoryActive = useStore((s) => s.memoryActive);
   const title = shownId ? sessions.find((s) => s.id === shownId)?.title ?? (currentSessionId === DRAFT ? "New session" : "Session") : "New session";
   const full = useStore((s) => s.previewFull);
   const panelPos = useStore((s) => s.panelPos);
@@ -66,6 +68,9 @@ export function SessionPane() {
     <section className={cx("pane session", full && panelMin && "min")} ref={pane} style={full && panelPos ? { left: panelPos.left, bottom: panelPos.bottom } : undefined}>
       <div className="titlebar drag" data-tauri-drag-region>
         <span className="title" data-tauri-drag-region>{title}</span>
+        <button className="chip toggle memory" title="Site Memory · CLAUDE.md" onClick={() => void openRules()}>
+          <Book />{memoryActive ? "Memory active" : "Site Memory"}
+        </button>
         {session?.busy && <button className="btn sm ghost" onClick={() => void interrupt()} title="Interrupt (Esc)"><Stop /> Stop</button>}
       </div>
       {/* In full-width mode the pane floats; this grip along its top edge drags it, a double-click sends it back to the corner. Its

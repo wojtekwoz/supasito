@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useDev, useDevLogOfCurrentSite, useSite, useStore, type Device } from "./store";
 import { cx } from "../util";
 import { Camera, Collapse, Crosshair, Desktop, Expand, External, Phone, Reload, Tablet, Terminal } from "../ui/Icons";
+import { Pins, ReviewFooter, ReviewTools } from "./Review";
 import { isTauri } from "../backend";
 import type { DevProblem } from "../types";
 import { useShown, type UiKey } from "./ui";
@@ -11,6 +12,10 @@ const widths: Record<Device, string> = { desktop: "100%", tablet: "834px", phone
 export function Preview() {
   const site = useSite();
   const dev = useDev();
+  const annotations = useStore((s) => s.annotations);
+  const notes = annotations.filter((a) => a.siteId === site?.id);
+  const annotating = useStore((s) => s.annotating);
+  const recordView = useStore((s) => s.recordView);
   const device = useStore((s) => s.device);
   const setDevice = useStore((s) => s.setDevice);
   const full = useStore((s) => s.previewFull);
@@ -64,13 +69,13 @@ export function Preview() {
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
       const d = e.data;
-      if (!d || d.source !== "open-picker") return;
+      if (e.source !== frame.current?.contentWindow || !d || d.source !== "open-picker") return;
       (window as any).__openPickerSeen = true;
       if (d.type === "selected") setSelection(d.selection);
       else if (d.type === "pick") setPicking(!!d.active);
       else if (d.type === "ready") { setPreviewInfo(String(d.page ?? "/"), String(d.title ?? "")); previewEvent("ready", `${d.page ?? "/"} "${d.title ?? ""}"`); }
-      // Escape pressed while the page had the keyboard: the only thing it means out here is "leave full width".
-      else if (d.type === "key" && d.key === "Escape") { if (useStore.getState().previewFull) setPreviewFull(false); }
+      // Escape from the iframe dismisses the active tool first.
+      else if (d.type === "key" && d.key === "Escape") { if (useStore.getState().annotating) useStore.getState().setAnnotating(false); else if (useStore.getState().previewFull) setPreviewFull(false); }
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
@@ -108,6 +113,9 @@ export function Preview() {
 
   const ready = dev?.status === "ready";
   const isMock = dev?.url === "mock:";
+  useEffect(() => {
+    if (ready) recordView(device);
+  }, [ready, device, previewPath, site?.id, recordView]);
   // The iframe's src is fixed for the life of the mount; in-page navigation is reported back by the
   // picker script and never re-sets src (that would reload the page the user just navigated to).
   const mountPath = useRef("/");
@@ -120,6 +128,7 @@ export function Preview() {
     const path = p.startsWith("/") ? p : "/" + p;
     setPreviewPath(path);
     const w = frame.current?.contentWindow;
+    if (isMock) return;
     if (w && (window as any).__openPickerSeen) post({ type: "navigate", path });
     else if (frame.current && dev?.url && !isMock) frame.current.src = `${dev.url}${path}`;
   };
@@ -147,9 +156,12 @@ export function Preview() {
         {shown.screenshot && <button className="icon-btn" title="Attach a screenshot of the preview to your next message" disabled={!ready} onClick={() => void capturePreview()}><Camera /></button>}
         {shown.devLog && <button className={cx("icon-btn", devLogOpen && "on")} title="Dev server log" onClick={toggleDevLog}><Terminal /></button>}
         {shown.devStatus && <DevChip />}
-        <button className="publish" onClick={openPublish} title={site.publish ? site.publish : "No publish command yet"}>
-          Publish{git && git.changed > 0 && <span className="n">{git.changed}</span>}
-        </button>
+        <div className="review-tools">
+          <ReviewTools key={site.id} ready={ready} />
+          <button className="publish" onClick={openPublish} title={site.publish ? site.publish : "No publish command yet"}>
+            Publish{git && git.changed > 0 && <span className="n">{git.changed}</span>}
+          </button>
+        </div>
       </div>
       {/* An example env file lists secrets this Mac doesn't have (PLAN §8e.11). */}
       {!!site.envMissing?.length && !envDismissed && (
@@ -161,17 +173,23 @@ export function Preview() {
       )}
       <div className={cx("stage", device !== "desktop" && "device", picking && "picking")}>
         {ready && (
-          <iframe
-            key={(dev?.url ?? "") + nonce}
-            ref={frame}
-            className="frame"
-            name={isMock ? "open-mock-preview" : "open-preview"}
-            title="Site preview"
-            style={{ width: widths[device], maxWidth: "100%" }}
-            src={src}
-            srcDoc={isMock ? mockDoc() : undefined}
-            onLoad={() => { previewEvent("iframe-load", src ?? "srcdoc"); post({ type: "ping" }); if (picking) post({ type: "pick", active: true }); }}
-          />
+          <div className="frame-wrap" style={{ width: widths[device] }} key={site.id + dev?.url + nonce}>
+            <iframe
+              ref={frame}
+              className="frame"
+              name={isMock ? "open-mock-preview" : "open-preview"}
+              title="Site preview"
+              src={src}
+              srcDoc={isMock ? mockDoc() : undefined}
+              onLoad={() => {
+                previewEvent("iframe-load", src ?? "srcdoc");
+                post({ type: "ping" });
+                if (annotating || notes.length) post({ type: "review", active: true });
+                if (picking) post({ type: "pick", active: true });
+              }}
+            />
+            <Pins key={JSON.stringify([previewPath, device, annotating])} frame={frame} notes={notes} />
+          </div>
         )}
         {!ready && (
           <div className="overlay">
@@ -235,6 +253,7 @@ export function Preview() {
           </div>
         )}
       </div>
+      <ReviewFooter key={site.id} notes={notes} />
       {devLogOpen && <div className="devlog">{devLog.length ? devLog.join("\n") : "No output yet."}</div>}
     </section>
   );

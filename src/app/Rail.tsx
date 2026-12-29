@@ -74,7 +74,7 @@ export function Rail() {
                   />
                 ) : <span className="t">{site.name}</span>}
                 <span className={cx("icon-btn x star", site.favorite && "set")} title={site.favorite ? "Unstar" : "Star: keep it at the top of the sidebar"} onClick={(e) => { e.stopPropagation(); void favoriteSite(site.id, !site.favorite); }}><Star filled={!!site.favorite} /></span>
-                {site.id === currentSiteId && <span className="icon-btn x" title="Site rules (CLAUDE.md): voice, brand, conventions" onClick={(e) => { e.stopPropagation(); void openRules(); }}><Book /></span>}
+                {site.id === currentSiteId && <span className="icon-btn x" title="Site Memory · CLAUDE.md" onClick={(e) => { e.stopPropagation(); void openRules(); }}><Book /></span>}
                 {showSiteTools && <span className="icon-btn x" title="Open in your code editor" onClick={(e) => { e.stopPropagation(); void openSiteInEditor(site.id); }}><Code /></span>}
                 {showSiteTools && <span className="icon-btn x" title="Reveal in Finder" onClick={(e) => { e.stopPropagation(); void revealSite(site.id); }}><Folder /></span>}
                 <span className="icon-btn x" title="Remove from the sidebar (the folder stays on disk)" onClick={(e) => { e.stopPropagation(); askRemoveSite(site.id); }}><Trash /></span>

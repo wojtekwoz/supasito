@@ -3,6 +3,7 @@ mod capture;
 mod clone;
 mod devserver;
 mod models;
+mod readiness;
 mod remote;
 mod sites;
 #[cfg(debug_assertions)]
@@ -132,7 +133,11 @@ fn site_add(state: State<'_, AppState>, path: String) -> Result<sites::Site, Str
 
 #[tauri::command]
 fn site_remove(state: State<'_, AppState>, site_id: String) -> Result<(), String> {
-    state.persisted.lock().unwrap().sites.retain(|s| s.id != site_id);
+    {
+        let mut p = state.persisted.lock().unwrap();
+        p.sites.retain(|s| s.id != site_id);
+        p.annotations.retain(|a| a["siteId"] != site_id);
+    }
     state.save()
 }
 
@@ -261,6 +266,23 @@ fn site_file(site: &sites::Site, rel: &str) -> Result<std::path::PathBuf, String
     let rel = rel.trim_start_matches('/');
     if rel.is_empty() || rel.split('/').any(|seg| seg == "..") { return Err("invalid path".into()); }
     Ok(std::path::Path::new(&site.path).join(rel))
+}
+
+#[tauri::command]
+fn review_notes(state: State<'_, AppState>) -> Vec<Value> {
+    state.persisted.lock().unwrap().annotations.clone()
+}
+
+#[tauri::command]
+fn save_review_notes(state: State<'_, AppState>, notes: Vec<Value>) -> Result<(), String> {
+    state.persisted.lock().unwrap().annotations = notes;
+    state.save()
+}
+
+#[tauri::command]
+async fn site_readiness_sources(state: State<'_, AppState>, site_id: String) -> Result<readiness::Sources, String> {
+    let site = state.site(&site_id)?;
+    tauri::async_runtime::spawn_blocking(move || readiness::inspect(&site.path)).await.map_err(|e| e.to_string())?
 }
 
 /// Read a text file inside the site (used for CLAUDE.md editing). Empty string if it does not exist.
@@ -774,6 +796,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             settings_get, settings_set, toolchain_check, models_list,
             updates::update_check, updates::update_install, updates::update_dismiss, updates::app_version,
+            review_notes, save_review_notes, site_readiness_sources,
             sites_list, site_pick_folder, site_add, site_remove, site_refresh, site_install, site_git_status, site_git_init, site_read_text, site_write_text, site_rename, site_git_commit, site_git_diff, site_git_push, site_undo_files, preview_event, site_set_publish, set_badge, request_attention, preview_capture, site_open_editor, site_set_last_session, site_favorite, site_opened, site_new,
             site_repo_lookup, site_repo_info, site_clone, site_clone_cancel, site_sync, site_env_needs, site_env_save, site_new_dest, site_claude_trust, github_sign_in_start, github_sign_in_wait, github_sign_in_cancel,
             dev_start, dev_stop, dev_status, dev_log, dev_free_port,

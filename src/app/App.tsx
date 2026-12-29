@@ -15,7 +15,7 @@ export default function App() {
   const toast = useStore((s) => s.toast);
   const full = useStore((s) => s.previewFull && !!s.currentSiteId);
   // The floating conversation reacts to these: it fades while picking, moves above the dev log, hides for a capture.
-  const picking = useStore((s) => s.picking);
+  const picking = useStore((s) => s.picking || s.annotating);
   const devLogOpen = useStore((s) => s.devLogOpen);
   const capturing = useStore((s) => s.capturing);
   useEffect(() => { void init(); }, [init]);
@@ -63,6 +63,7 @@ export default function App() {
         if (st.removing) { st.askRemoveSite(null); return; }
         if (st.siteMenuOpen) { st.setSiteMenuOpen(false); return; }
         if (st.settingsOpen) { st.setSettingsOpen(false); return; }
+        if (st.annotating) { st.setAnnotating(false); return; }
         const cur = st.currentSessionId ? st.transcripts[st.currentSessionId] : null;
         if (cur?.busy && !(e.target instanceof HTMLInputElement)) { void st.interrupt(); return; }
         // Nothing else to dismiss: Escape leaves full-width mode, like the arrows in the panel and ⌘\.

@@ -1,5 +1,6 @@
 // Browser-only stand-in for the Rust side, so the UI can be developed and checked outside Tauri.
-import type { Backend } from "./backend";
+import { auditAgentReadiness } from "./agentReady";
+import type { Backend, ReviewTask } from "./backend";
 import type { Catalogue, CatalogueModel, DevInfo, DevProblem, EventName, SessionInfo, Settings, Site } from "./types";
 import pickerSource from "../src-tauri/src/picker.js?raw";
 import codexTrace from "./agent/fixtures/codex-0.149.0-write-turn.jsonl?raw";
@@ -71,12 +72,58 @@ export const demoHtml = `<!doctype html><html><head><meta charset="utf-8"><title
 // session id → site id, like the Rust side's running map
 const running = new Map<string, string>();
 let mockPublishCancelled = false;
-let mockChanged = 5;
+// Each demo tab keeps its own changes across reloads.
+const mockFiles = (id: string): string[] => JSON.parse(sessionStorage.getItem("changes:" + id) ?? "null")
+  ?? ["components/hero.tsx", "app/page.tsx", "app/globals.css", "components/card.tsx", "components/pricing.tsx"];
+const markChanged = (id: string, ...paths: string[]) =>
+  sessionStorage.setItem("changes:" + id, JSON.stringify([...new Set([...mockFiles(id), ...paths])]));
 // Context grows by a fixed amount per turn (`?context=full` starts near the top) and compacts past 170k; cost is cumulative like the CLI's.
 let mockCtx = new URLSearchParams(location.search).get("context") === "full" ? 140_000 : 24_000;
 let mockTurns = 0;
 const mockUsage = () => ({ input_tokens: 10, cache_creation_input_tokens: 2400, cache_read_input_tokens: mockCtx, output_tokens: 80 });
-let mockRules = "# This site\n\n## Brand\n- Voice: plain, confident, short sentences.\n- Type: display serif for headlines.\n";
+const demoRules = "# ClarityOps\n\n## Business & Offer\nWe help leadership teams keep a record of strategic decisions.\n\n## Brand Voice & Tone\nPlain and confident. Use short sentences.\n";
+const reviews = new Map<string, ReviewTask>();
+
+function mockAudit(siteId: string) {
+  const ready = siteId === "site-2" || !!sessionStorage.getItem("ready:" + siteId);
+  return auditAgentReadiness({
+    llms: ready, sitemap: true, robots: "User-agent: *\nAllow: /",
+    pages: [`<title>ClarityOps</title><meta name="description" content="Decision intelligence">
+      <meta property="og:title" content="ClarityOps"><main>Decisions, made durable</main>
+      ${ready ? '<script type="application/ld+json">{"@type":"Organization"}</script>' : ""}`],
+  });
+}
+
+// A review needs no shell approval. Finish through the same reducer events as an ordinary turn.
+async function fakeReview(sessionId: string, review: ReviewTask) {
+  const siteId = running.get(sessionId);
+  if (!siteId) return;
+  reviews.set(sessionId, review);
+  const codex = isCodexId(sessionId);
+  await wait(900);
+  if (reviews.get(sessionId) !== review) return;
+  reviews.delete(sessionId);
+  if (review.readiness) {
+    sessionStorage.setItem("ready:" + siteId, "yes");
+    markChanged(siteId, "public/llms.txt", "app/layout.tsx");
+  }
+  if (review.noteIds?.length) markChanged(siteId, "app/page.tsx");
+  const text = [
+    review.noteIds?.length && "I applied the pinned changes. Please check the preview.",
+    review.readiness && "I added llms.txt and JSON-LD to the site.",
+    review.checkViews && "Please open the phone and desktop views in the toolbar to confirm the layout.",
+    "Nothing has been published.",
+  ].filter(Boolean).join(" ");
+  const id = crypto.randomUUID();
+  const message = codex
+    ? { method: "item/completed", params: { item: { type: "agentMessage", id, text } } }
+    : { type: "assistant", message: { id, role: "assistant", content: [{ type: "text", text }] } };
+  emit("agent://message", { sessionId, message });
+  const result = codex
+    ? { method: "turn/completed", params: { turn: { status: "completed", durationMs: 900 } } }
+    : { type: "result", subtype: "success", is_error: false, duration_ms: 900, num_turns: 1, result: text };
+  emit("agent://message", { sessionId, message: result, resolvedNotes: review.noteIds });
+}
 // `?fast=on` starts on Opus with fast mode on; the session-header knobs and Settings change these like the real backend would.
 let mockFast = new URLSearchParams(location.search).get("fast") === "on";
 let mockModel = mockFast ? "claude-opus-5" : "claude-sonnet-5";
@@ -344,8 +391,8 @@ export function mockBackend(): Backend {
       return { ...s };
     },
     siteInstall: async (siteId) => siteOf(siteId),
-    siteGitStatus: async () => ({ isGit: true, changed: mockChanged, files: ["components/hero.tsx", "app/page.tsx"], branch: "main", remote: "git@github.com:you/clarityops.git" }),
-    siteGitCommit: async (_siteId, message) => { await wait(400); console.debug("[commit]", message); mockChanged = 0; return { isGit: true, changed: 0, files: [], branch: "main", remote: "git@github.com:you/clarityops.git" }; },
+    siteGitStatus: async (siteId) => ({ isGit: true, changed: mockFiles(siteId).length, files: mockFiles(siteId), branch: "main", remote: "git@github.com:you/clarityops.git" }),
+    siteGitCommit: async (siteId, message) => { await wait(400); console.debug("[commit]", message); sessionStorage.setItem("changes:" + siteId, "[]"); return { isGit: true, changed: 0, files: [], branch: "main", remote: "git@github.com:you/clarityops.git" }; },
     siteGitPush: async () => { await wait(600); return "To github.com:you/clarityops.git\n   1a2b3c4..5d6e7f8  main -> main"; },
     siteGitDiff: async (_siteId, files) => files.map((f) => `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -12,7 +12,7 @@ export function Hero() {\n       <p className="text-[11px] font-semibold uppercase">Decision intelligence</p>\n-      <h1 className="mx-auto mt-4 max-w-3xl font-display text-6xl">Decisions, made durable</h1>\n+      <h1 className="mx-auto mt-4 max-w-3xl font-display text-6xl">Decisions, made durable, together</h1>\n       <p className="mx-auto mt-6 max-w-xl text-lg">ClarityOps gives leadership teams one durable operating record.</p>`).join("\n"),
     setBadge: async (count) => { console.debug("[badge]", count); },
@@ -356,8 +403,11 @@ export function mockBackend(): Backend {
       return { mediaType: "image/png", data, bytes: data.length };
     },
     siteOpenEditor: async () => "code",
-    siteReadText: async (_siteId, rel) => (rel === "CLAUDE.md" ? mockRules : ""),
-    siteWriteText: async (_siteId, rel, content) => { if (rel === "CLAUDE.md") mockRules = content; },
+    reviewNotes: async () => JSON.parse(sessionStorage.getItem("reviewNotes") ?? "[]"),
+    saveReviewNotes: async (notes) => sessionStorage.setItem("reviewNotes", JSON.stringify(notes)),
+    auditAgentReadiness: async (siteId) => mockAudit(siteId),
+    siteReadText: async (siteId, rel) => (rel === "CLAUDE.md" ? sessionStorage.getItem("rules:" + siteId) ?? (siteId === site.id ? demoRules : "") : ""),
+    siteWriteText: async (siteId, rel, content) => { if (rel === "CLAUDE.md") { sessionStorage.setItem("rules:" + siteId, content); markChanged(siteId, rel); } },
     siteRename: async (siteId, name) => { const s = siteOf(siteId); s.name = name; return { ...s }; },
     agentSetMode: async (_sessionId, mode) => { console.debug("[mode]", mode); },
     agentSetModel: async (_sessionId, model) => { console.debug("[set_model]", model); mockModel = model; return "req-model"; },
@@ -437,7 +487,10 @@ export function mockBackend(): Backend {
       mockFast = overrides?.fastMode ?? !!mockSettings.fastMode;
       return id;
     },
-    agentSend: async (sessionId, text) => { void (isCodexId(sessionId) ? fakeCodexTurn(sessionId, text) : fakeTurn(sessionId, text)); },
+    agentSend: async (sessionId, text, _selection, _images, review) => {
+      if (review) void fakeReview(sessionId, review);
+      else void (isCodexId(sessionId) ? fakeCodexTurn(sessionId, text) : fakeTurn(sessionId, text));
+    },
     siteSetPublish: async (siteId, command, key) => ({ ...siteOf(siteId), [key]: command || null }),
     agentRespond: async (sessionId, _requestId, response: any) => {
       if (isCodexId(sessionId)) { const r = codexResume; codexResume = null; r?.(); return; }
@@ -451,8 +504,12 @@ export function mockBackend(): Backend {
       const fastOn = mockFast && /opus/.test(mockModel);
       emit("agent://message", { sessionId, message: { type: "result", subtype: "success", is_error: false, duration_ms: 6120, num_turns: 3, total_cost_usd: total, modelUsage: { [mockModel]: { costUSD: total, contextWindow: 200000 } }, usage: { speed: fastOn ? "fast" : "standard" }, fast_mode_state: fastOn ? "on" : "off", session_id: sessionId, result: "Done." } });
     },
-    agentInterrupt: async () => {},
-    agentStop: async (sessionId) => { running.delete(sessionId); emit("agent://exit", { sessionId, code: 0 }); },
+    agentInterrupt: async (sessionId) => {
+      if (reviews.delete(sessionId)) emit("agent://message", { sessionId, message: isCodexId(sessionId)
+        ? { method: "turn/completed", params: { turn: { status: "interrupted" } } }
+        : { type: "result", is_error: true, subtype: "error_during_execution", result: "Interrupted" } });
+    },
+    agentStop: async (sessionId) => { reviews.delete(sessionId); running.delete(sessionId); emit("agent://exit", { sessionId, code: 0 }); },
     agentRunning: async () => [...running].map(([sessionId, siteId]) => ({ sessionId, siteId })),
     sessionsList: async (siteId) => sessions[siteId] ?? [],
     sessionTranscript: async (siteId, sessionId) => sessionId === "sess-head" ? (query.get("chain") === "broken" ? Promise.reject(new Error("cannot read session: No such file or directory")) : [

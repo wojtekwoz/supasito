@@ -256,6 +256,17 @@ const presetsFor = (site: { defaultBranch?: string | null } | null) =>
   PRESETS.map((x) => (x.label === "Git push" ? { ...x, production: `git push origin HEAD:${site?.defaultBranch || "main"}` } : x));
 const isPush = (cmd: string | null | undefined) => /^\s*git\s+push\b/.test(cmd ?? "");
 
+export function Preflight({ gate }: { gate: ReturnType<typeof publishChecks> }) {
+  return <div className="preflight">
+    <strong>Pre-Publish Check</strong>
+    {gate.rows.map((row) => (
+      <div className="review-check" key={row.label}>
+        <span className={cx("status-dot", row.tone)} />{row.label}<small>{row.detail}</small>
+      </div>
+    ))}
+  </div>;
+}
+
 export function PublishDialog() {
   const p = useStore((s) => s.publish);
   const dev = useDev();
@@ -331,14 +342,7 @@ export function PublishDialog() {
                 </button>
               ))}
             </div>
-            <div className="preflight">
-              <strong>Pre-Publish Check</strong>
-              {gate.rows.map((row) => (
-                <div className="review-check" key={row.label}>
-                  <span className={cx("status-dot", row.tone)} />{row.label}<small>{row.detail}</small>
-                </div>
-              ))}
-            </div>
+            <Preflight gate={gate} />
             {git?.isGit && (
               <div className="opts">
                 <label className={canCommit ? "" : "muted"}><input type="checkbox" disabled={!canCommit} checked={canCommit && commit} onChange={(e) => setCommit(e.target.checked)} /> {canCommit ? `Commit ${changed} changed file${changed === 1 ? "" : "s"} first` : "Nothing to commit"}</label>

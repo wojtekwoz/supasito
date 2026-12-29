@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useStore } from "./store";
+import { Board } from "./Board";
 import { Rail } from "./Rail";
 import { SessionPane } from "./Session";
 import { Preview } from "./Preview";
@@ -13,6 +14,7 @@ export default function App() {
   const ready = useStore((s) => s.ready);
   const fatal = useStore((s) => s.fatal);
   const toast = useStore((s) => s.toast);
+  const board = useStore((s) => s.boardOpen);
   const full = useStore((s) => s.previewFull && !!s.currentSiteId);
   // The floating conversation reacts to these: it fades while picking, moves above the dev log, hides for a capture.
   const picking = useStore((s) => s.picking || s.annotating);
@@ -26,7 +28,7 @@ export default function App() {
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "e") {
         const st = useStore.getState();
         const dev = st.currentSiteId ? st.dev[st.currentSiteId] : null;
-        if (dev?.status === "ready") { e.preventDefault(); st.setPicking(!st.picking); }
+        if (!st.boardOpen && dev?.status === "ready") { e.preventDefault(); st.setPicking(!st.picking); }
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "o") {
@@ -37,7 +39,7 @@ export default function App() {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "n") {
         const st = useStore.getState();
         // A new session is for talking: a minimised panel comes back for it.
-        if (st.currentSiteId) { e.preventDefault(); st.setPanelMin(false); st.newSession(); }
+        if (!st.boardOpen && st.currentSiteId) { e.preventDefault(); st.setPanelMin(false); st.newSession(); }
         return;
       }
       // ⌘\ shows the preview at full width, and back. Matched by key position (the US backslash key, unshifted
@@ -46,7 +48,7 @@ export default function App() {
       // shiftKey, so the shift guard applies to the position match only.
       if ((e.metaKey || e.ctrlKey) && ((e.code === "Backslash" && !e.shiftKey) || e.key === "\\")) {
         const st = useStore.getState();
-        if (st.currentSiteId) { e.preventDefault(); st.setPreviewFull(!st.previewFull); }
+        if (!st.boardOpen && st.currentSiteId) { e.preventDefault(); st.setPreviewFull(!st.previewFull); }
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key === ",") { e.preventDefault(); useStore.getState().setSettingsOpen(true); return; }
@@ -64,6 +66,7 @@ export default function App() {
         if (st.siteMenuOpen) { st.setSiteMenuOpen(false); return; }
         if (st.settingsOpen) { st.setSettingsOpen(false); return; }
         if (st.annotating) { st.setAnnotating(false); return; }
+        if (st.boardOpen) return;
         const cur = st.currentSessionId ? st.transcripts[st.currentSessionId] : null;
         if (cur?.busy && !(e.target instanceof HTMLInputElement)) { void st.interrupt(); return; }
         // Nothing else to dismiss: Escape leaves full-width mode, like the arrows in the panel and ⌘\.
@@ -112,8 +115,9 @@ export default function App() {
   if (!ready) return <div className="boot">Starting Supasito…</div>;
   if (fatal) return <div className="boot"><div>Supasito could not start.<br /><span style={{ color: "var(--err)" }}>{fatal}</span></div></div>;
   return (
-    <div className={cx("app", full && "full", picking && "picking", devLogOpen && "devlog", capturing && "capturing")}>
+    <div className={cx("app", board && "on-board", !board && full && "full", picking && "picking", !board && devLogOpen && "devlog", capturing && "capturing")}>
       <ErrorBoundary label="rail"><Rail /></ErrorBoundary>
+      {board && <ErrorBoundary label="board"><Board /></ErrorBoundary>}
       <ErrorBoundary label="session"><SessionPane /></ErrorBoundary>
       <ErrorBoundary label="preview"><Preview /></ErrorBoundary>
       <AddSiteDialog />

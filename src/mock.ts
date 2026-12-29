@@ -25,7 +25,9 @@ const mockSites: Site[] = query.get("sites") === "none" ? [] : query.get("sites"
   ? [site, { ...site, id: "site-2", path: "/Users/you/Sites/second", name: "Second", lastSessionId: null }]
   : query.get("sites") === "many"
     ? [site, ...MANY.map((name, i) => ({ ...site, id: `site-${i + 2}`, path: `/Users/you/Sites/${name.toLowerCase().replace(/\s+/g, "-")}`, name, lastSessionId: null, favorite: i === 1 || i === 6 || i === 10, lastOpened: Date.now() - (i + 1) * 86400e3 }))]
-    : [site];
+    : [site,
+      { ...site, id: "northstar", path: "/Users/you/Sites/northstar-studio", name: "Northstar Studio", lastSessionId: null },
+      { ...site, id: "kaszuby", path: "/Users/you/Sites/kaszuby-roasters", name: "Kaszuby Roasters", lastSessionId: null }];
 const siteOf = (id: string) => mockSites.find((s) => s.id === id) ?? site;
 // The third row is a conversation that moved from Claude to Codex (PLAN §8d.2): one row, the tail's id, the head's
 // title, both segments replayed under a divider; `?chain=broken` makes the head's transcript unreadable.
@@ -85,7 +87,7 @@ const demoRules = "# ClarityOps\n\n## Business & Offer\nWe help leadership teams
 const reviews = new Map<string, ReviewTask>();
 
 function mockAudit(siteId: string) {
-  const ready = siteId === "site-2" || !!sessionStorage.getItem("ready:" + siteId);
+  const ready = siteId === "site-2" || siteId === "northstar" || !!sessionStorage.getItem("ready:" + siteId);
   return auditAgentReadiness({
     llms: ready, sitemap: true, robots: "User-agent: *\nAllow: /",
     pages: [`<title>ClarityOps</title><meta name="description" content="Decision intelligence">
@@ -134,7 +136,17 @@ const mockUpdate = query.get("update");
 const MOCK_VERSION = "0.1.0";
 const MOCK_NEWER = { version: "0.2.0", current: MOCK_VERSION, notes: "Undo now restores files Claude created.\nThe dev server survives a laptop sleeping.", date: new Date().toISOString() };
 const THINKING = "The user wants a different headline. The hero lives in components/hero.tsx; I'll read it, replace the h1 text and keep the classes as they are.";
-(window as any).__openMockDoc = demoHtml;
+const mockPages: Record<string, string> = {
+  northstar: demoHtml.replace(/ClarityOps/g, "Northstar Studio")
+    .replace("Decision intelligence", "Independent design studio").replace("Decisions, made durable", "Design with purpose")
+    .replace(/<p>Northstar Studio.*?<\/p>/, "<p>Identity, art direction and digital design from Gdańsk.</p>")
+    .replace("See pricing", "Our work").replace(/<section class="grid">.*?<\/section>/, ""),
+  kaszuby: demoHtml.replace(/ClarityOps/g, "Kaszuby Roasters")
+    .replace("Decision intelligence", "Small batch coffee").replace("Decisions, made durable", "From our roastery to your cup")
+    .replace(/<p>Kaszuby Roasters.*?<\/p>/, "<p>Seasonal coffees roasted in Kashubia and shipped across Poland.</p>")
+    .replace("See pricing", "Shop coffee").replace(/<section class="grid">.*?<\/section>/, ""),
+};
+(window as any).__openMockDoc = (id: string) => mockPages[id] ?? demoHtml;
 
 // `?models=fresh` answers `modelsList` with the list recorded from codex-cli 0.154.0 (Astra default, `ultra` efforts, no
 // Fast on Spark), shaped like models.rs shapes it; `?models=fail` makes the refresh throw; the default (`stale`) is a cache

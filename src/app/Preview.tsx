@@ -180,7 +180,7 @@ export function Preview() {
               name={isMock ? "open-mock-preview" : "open-preview"}
               title="Site preview"
               src={src}
-              srcDoc={isMock ? mockDoc() : undefined}
+              srcDoc={isMock ? mockDoc(site.id) : undefined}
               onLoad={() => {
                 previewEvent("iframe-load", src ?? "srcdoc");
                 post({ type: "ping" });
@@ -276,11 +276,6 @@ function DevChip() {
   return <span className={cx("chip", cls)}><span className="status-dot" style={{ background: "currentColor" }} />{label}</span>;
 }
 
-let cachedMock: string | null = null;
-function mockDoc(): string {
-  if (isTauri) return "";
-  if (cachedMock) return cachedMock;
-  // loaded lazily so the mock never ships in the Tauri bundle path
-  cachedMock = (window as any).__openMockDoc ?? "";
-  return cachedMock ?? "";
+function mockDoc(siteId: string): string {
+  return isTauri ? "" : (window as any).__openMockDoc?.(siteId) ?? "";
 }

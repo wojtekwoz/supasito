@@ -1,3 +1,4 @@
+@import "./board.css";
 :root {
   /* Dark, warm-neutral ground derived from the icon's coral: the surfaces carry a trace of its hue so the
      orange reads as native rather than pasted on. Every ink/surface pair meets WCAG AA (4.5:1 for body

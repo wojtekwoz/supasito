@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { Audit } from "../agentReady";
 import type { Annotation } from "../annotations";
-import { backend, type Backend, type ReviewTask } from "../backend";
+import { backend, isTauri, type Backend, type ReviewTask } from "../backend";
 import type { Attachment, Catalogue, ClaudeStatus, CloneError, CloneProgress, DeviceCode, DevInfo, EnvNeeds, GitStatus, PermissionRequest, PublishTarget, RepoInfo, RepoLookup, RepoRef, Selection, SessionInfo, SessionOverrides, Settings, Site, SyncStatus, Toolchain, UpdateInfo } from "../types";
 import { addNotice, addPermission, addUser, applyFs, applyMessage, backendOf, concatSegments, emptySession, expirePermissions, handoffItem, handoffText, markUndone, parseRateLimit, resetProcessCost, settlePermission, type PlanWindow, type Segment, type SessionState } from "../agent/transcript";
 import { applyCodexMessage, parseCodexRateLimits } from "../agent/codex";
@@ -162,6 +162,9 @@ export type Store = {
   settings: Settings;
   settingsOpen: boolean;
   sites: Site[];
+  boardOpen: boolean;
+  boardCardId: string;
+  openBoard: (cardId?: string) => void;
   currentSiteId: string | null;
   sessions: Record<string, SessionInfo[]>;
   currentSessionId: string | null;
@@ -414,6 +417,9 @@ export const useStore = create<Store>((set, get) => ({
   settings: {},
   settingsOpen: false,
   sites: [],
+  boardOpen: !isTauri && !location.search,
+  boardCardId: "",
+  openBoard(boardCardId = "") { set({ boardOpen: true, boardCardId, picking: false, annotating: false, siteMenuOpen: false }); },
   currentSiteId: null,
   sessions: {},
   currentSessionId: null,
@@ -597,7 +603,7 @@ export const useStore = create<Store>((set, get) => ({
 
       set({ ready: true });
       const first = sites[0];
-      if (first) await get().selectSite(first.id);
+      if (first && !get().boardOpen) await get().selectSite(first.id);
     } catch (e) {
       set({ ready: true, fatal: String(e) });
     }
@@ -607,8 +613,12 @@ export const useStore = create<Store>((set, get) => ({
     const site = get().sites.find((s) => s.id === id);
     if (!site) return;
     const previous = get().currentSiteId;
+    if (get().boardOpen && previous === id) {
+      set({ boardOpen: false, siteMenuOpen: false });
+      return;
+    }
     const gen = ++selectGen;
-    set({ currentSiteId: id, selection: null, picking: false, annotating: false, viewed: {}, audit: null, auditError: false, memoryActive: false, previewPath: "/", previewTitle: "", devLogOpen: false, siteMenuOpen: false, sites: get().sites.map((s) => (s.id === id ? { ...s, lastOpened: Date.now() } : s)) });
+    set({ boardOpen: false, currentSiteId: id, selection: null, picking: false, annotating: false, viewed: {}, audit: null, auditError: false, memoryActive: false, previewPath: "/", previewTitle: "", devLogOpen: false, siteMenuOpen: false, sites: get().sites.map((s) => (s.id === id ? { ...s, lastOpened: Date.now() } : s)) });
     void get().refreshAudit();
     void api.siteReadText(id, "CLAUDE.md").then((text) => {
       if (selectGen === gen) set({ memoryActive: !!text.trim() });

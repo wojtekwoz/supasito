@@ -163,14 +163,18 @@ function ApprovalPacket({ notes, close }: { notes: Annotation[]; close: () => vo
   const route = useStore((s) => s.previewPath);
   const audit = useStore((s) => s.audit);
   const git = useStore((s) => s.git[site.id]);
-  const [copied, setCopied] = useState(false);
-  const summary = useRef<HTMLTextAreaElement>(null);
-  useEscape(true, close);
   useEffect(() => {
     void useStore.getState().refreshGit(site.id);
     void useStore.getState().refreshAudit();
   }, [site.id]);
   const packet = buildApprovalPacket({ siteName: site.name, route, annotations: notes, audit, changedFiles: git?.files ?? [] });
+  return <ApprovalSummary packet={packet} close={close} />;
+}
+
+export function ApprovalSummary({ packet, close }: { packet: string; close: () => void }) {
+  const [copied, setCopied] = useState(false);
+  const summary = useRef<HTMLTextAreaElement>(null);
+  useEscape(true, close);
   const copy = async () => {
     try { await navigator.clipboard.writeText(packet); setCopied(true); }
     catch {

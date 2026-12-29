@@ -13,50 +13,35 @@ export function PermissionCard({ item, sessionId }: { item: PermItem; sessionId:
   const [reason, setReason] = useState("");
   const r = item.request;
   const i = r.input || {};
-  const name = r.display_name || r.tool_name;
-  const suggestions = (r.permission_suggestions ?? []) as unknown[];
-
-  const allow = (remember: boolean) => void respond(sessionId, item.id, { behavior: "allow", updatedInput: i, ...(remember && suggestions.length ? { updatedPermissions: suggestions } : {}) }, "allowed");
-  const deny = () => void respond(sessionId, item.id, { behavior: "deny", message: reason.trim() || "The user declined this action." }, "denied");
-
-  let body: React.ReactNode;
-  switch (r.tool_name) {
-    case "Bash":
-      body = <div className="cmd">{String(i.command ?? "")}</div>;
-      break;
-    case "Edit":
-    case "MultiEdit":
-      body = (
-        <>
-          <div className="desc">{relPath(String(i.file_path ?? ""), root)}</div>
-          {"old_string" in i && <div className="diff"><div className="del">{String(i.old_string ?? "").slice(0, 800)}</div><div className="add">{String(i.new_string ?? "").slice(0, 800)}</div></div>}
-          {typeof i.diff === "string" && i.diff && <div className="cmd">{i.diff.slice(0, 800)}</div>}
-        </>
-      );
-      break;
-    case "Write":
-      body = <><div className="desc">{relPath(String(i.file_path ?? ""), root)}</div><div className="cmd">{String(i.content ?? "").slice(0, 800)}</div></>;
-      break;
-    default:
-      body = <div className="cmd">{JSON.stringify(i, null, 1).slice(0, 800)}</div>;
-  }
-
+  const [waiting, setWaiting] = useState(false);
+  const file = relPath(String(i.file_path ?? ""), root);
+  const intent = Array.isArray(i.files) && i.files.length > 1 ? "Change " + i.files.length + " files" : r.tool_name === "Bash" ? "Run a command on your Mac"
+    : r.tool_name === "Write" ? "Create or replace a file"
+    : ["Edit", "MultiEdit"].includes(r.tool_name) ? "Edit a file" : "Use a tool";
+  const decide = async (allow: boolean) => {
+    if (waiting) return;
+    setWaiting(true);
+    try {
+      await respond(sessionId, item.id, allow ? { behavior: "allow", updatedInput: i }
+        : { behavior: "deny", message: reason.trim() || "The user declined this action." }, allow ? "allowed" : "denied");
+    } finally { setWaiting(false); }
+  };
   return (
     <div className="card permission">
-      <div className="h"><Shield className="glyph" />{sessionId.startsWith("codex:") ? "Codex" : "Claude"} wants to use {name}</div>
-      {r.description && <div className="desc">{r.description}</div>}
-      {body}
+      <div className="h"><Shield className="glyph" />{intent}</div>
+      <div className="desc">{sessionId.startsWith("codex:") ? "Codex" : "Claude"} is asking for permission{file ? " · " + file : ""}.</div>
+      {r.description && r.description !== i.command && <div className="desc">{r.description}</div>}
+      <details><summary>Details</summary><div className="cmd">{r.tool_name}{"\n"}{JSON.stringify(i, null, 2)}</div></details>
       {item.status === "pending" ? (
         denying ? (
           <div className="actions" style={{ flexDirection: "column", alignItems: "stretch" }}>
-            <input className="text-input" autoFocus placeholder="Tell Claude why, or what to do instead (optional)" value={reason} onChange={(e) => setReason(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") deny(); }} />
-            <div className="actions"><button className="btn sm primary" onClick={deny}>Deny</button><button className="btn sm ghost" onClick={() => setDenying(false)}>Back</button></div>
+            <input className="text-input" autoFocus placeholder="Tell your assistant why, or what to do instead (optional)" value={reason} onChange={(e) => setReason(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void decide(false); }} />
+            <div className="actions"><button className="btn sm primary" disabled={waiting} onClick={() => void decide(false)}>Decline</button><button className="btn sm ghost" onClick={() => setDenying(false)}>Back</button></div>
           </div>
         ) : (
           <div className="actions">
-            <button className="btn sm primary" onClick={() => allow(false)}>Allow</button>
-            {suggestions.length > 0 && <button className="btn sm" onClick={() => allow(true)} title="Allow and don't ask again for this kind of action">Always allow</button>}
-            <button className="btn sm ghost" onClick={() => setDenying(true)}>Deny…</button>
+            <button className="btn sm primary" disabled={waiting} onClick={() => void decide(true)}>{waiting ? "Sending…" : "Allow once"}</button>
+            <button className="btn sm ghost" disabled={waiting} onClick={() => setDenying(true)}>Decline…</button>
           </div>
         )
       ) : (
@@ -73,6 +58,7 @@ export function QuestionCard({ item, sessionId }: { item: PermItem; sessionId: s
   const questions = ((item.request.input?.questions as Q[] | undefined) ?? []);
   const [answers, setAnswers] = useState<Record<string, string[]>>({});
   const [other, setOther] = useState<Record<string, string>>({});
+  const [waiting, setWaiting] = useState(false);
 
   const toggle = (q: Q, label: string) => {
     setAnswers((a) => {
@@ -82,33 +68,36 @@ export function QuestionCard({ item, sessionId }: { item: PermItem; sessionId: s
     });
   };
   const complete = questions.every((q) => (answers[q.question]?.length ?? 0) > 0 || (other[q.question] ?? "").trim());
-  const submit = () => {
+  const submit = async () => {
+    if (waiting) return;
+    setWaiting(true);
     const out: Record<string, string> = {};
     for (const q of questions) {
       const free = (other[q.question] ?? "").trim();
       const picked = answers[q.question] ?? [];
       out[q.question] = free ? (picked.length ? [...picked, free].join(", ") : free) : picked.join(", ");
     }
-    void respond(sessionId, item.id, { behavior: "allow", updatedInput: { questions, answers: out } }, "allowed");
+    try { await respond(sessionId, item.id, { behavior: "allow", updatedInput: { questions, answers: out } }, "allowed"); }
+    finally { setWaiting(false); }
   };
 
   return (
     <div className="card question">
-      <div className="h"><Question className="glyph" />Claude has a question</div>
+      <div className="h"><Question className="glyph" />{sessionId.startsWith("codex:") ? "Codex" : "Claude"} has a question</div>
       {questions.map((q) => (
         <div className="q" key={q.question}>
           {q.header && <div className="qh">{q.header}</div>}
           <div>{q.question}</div>
           {q.options.map((o) => (
-            <button key={o.label} className={cx("opt", (answers[q.question] ?? []).includes(o.label) && "on")} disabled={item.status !== "pending"} onClick={() => toggle(q, o.label)}>
+            <button key={o.label} className={cx("opt", (answers[q.question] ?? []).includes(o.label) && "on")} disabled={waiting || item.status !== "pending"} onClick={() => toggle(q, o.label)}>
               <span><span className="l">{o.label}</span>{o.description && <div className="d">{o.description}</div>}</span>
             </button>
           ))}
-          {item.status === "pending" && <input className="text-input" placeholder="Or type your own answer" value={other[q.question] ?? ""} onChange={(e) => setOther({ ...other, [q.question]: e.target.value })} />}
+          {item.status === "pending" && <input disabled={waiting} className="text-input" placeholder="Or type your own answer" value={other[q.question] ?? ""} onChange={(e) => setOther({ ...other, [q.question]: e.target.value })} />}
         </div>
       ))}
       {item.status === "pending"
-        ? <div className="actions"><button className="btn sm primary" disabled={!complete} onClick={submit}>Send answers</button></div>
+        ? <div className="actions"><button className="btn sm primary" disabled={!complete || waiting} onClick={submit}>{waiting ? "Sending…" : "Send answers"}</button></div>
         : <div className="settled">{item.status === "expired" ? "No longer needed (the turn ended)" : "Answered"}</div>}
     </div>
   );

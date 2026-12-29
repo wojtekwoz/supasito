@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { DRAFT, useSessionsOfCurrentSite, useStore } from "./store";
+import { DRAFT, useSessionsOfCurrentSite, useStore, usesCodex } from "./store";
 import { useBoard } from "./boardStore";
 import { FEATURE_BOARD } from "../features";
-import { isCodexModel } from "../models";
 import { ago, cx } from "../util";
 import { Book, Code, Folder, Gear, Plus, Sparkle, Star, Trash } from "../ui/Icons";
 import type { Site } from "../types";
@@ -30,9 +29,10 @@ export function Rail() {
   const openBoard = useStore((s) => s.openBoard);
   const reviews = useBoard((s) => FEATURE_BOARD ? s.cards.filter((c) => c.stage === "review" && sites.some((site) => site.id === c.siteId)).length : 0);
   const [showAll, setShowAll] = useState(false);
+  const [actions, setActions] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
   const sessions = useSessionsOfCurrentSite();
-  // a draft continuing a conversation on the other agent keeps that conversation's row lit, and adds no "New session" row
+  // a draft continuing a conversation on the other agent keeps that conversation's row lit, and adds no "New conversation" row
   const draftContinues = useStore((s) => (s.currentSessionId === DRAFT ? s.transcripts[DRAFT]?.overrides.continues ?? null : null));
   const currentSessionId = useStore((s) => s.currentSessionId);
   const openSession = useStore((s) => s.openSession);
@@ -42,7 +42,7 @@ export function Rail() {
   const claude = useStore((s) => s.claude);
   const codex = useStore((s) => s.tools?.codex ?? null);
   // a new chat starts on Codex when the default model is a GPT one, or when Claude Code is not installed
-  const draftModel = useStore((s) => s.transcripts[DRAFT]?.overrides.model ?? s.settings.model ?? null);
+  const codexActive = useStore(usesCodex);
   const setSettingsOpen = useStore((s) => s.setSettingsOpen);
   const showSiteTools = useShown("siteTools");
   // Starred sites, plus the current one if it is not starred; with nothing starred, every site as before.
@@ -66,14 +66,16 @@ export function Rail() {
           <div className="section-h">
             <span>Sites</span>
             <span className="actions">
-              <button className="icon-btn" title="Open a folder" onClick={() => void addSiteFromFolder()}><Folder /></button>
-              <button className="icon-btn" title="New site or GitHub link" onClick={() => openAddSite(true)}><Plus /></button>
+              <button className="icon-btn" title="Open a folder" aria-label="Open a folder" onClick={() => void addSiteFromFolder()}><Folder /></button>
+              <button className="icon-btn" title="New site or GitHub link" aria-label="New site or GitHub link" onClick={() => openAddSite(true)}><Plus /></button>
             </span>
           </div>
           <div className="list">
             {sites.length === 0 && <div className="empty">No sites yet.</div>}
             {shown.map((site) => (
-              <button key={site.id} className={cx("row", site.id === currentSiteId && "on")} onClick={() => void selectSite(site.id)} onDoubleClick={() => setRenaming({ id: site.id, value: site.name })} title={`${site.path}\nDouble-click to rename`}>
+              <div key={site.id} className={cx("row site-row", site.id === currentSiteId && "on")}
+                onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setActions(null); }}
+                onKeyDown={(e) => { if (actions && e.key === "Escape") { e.preventDefault(); setActions(null); } }}>
                 {renaming?.id === site.id ? (
                   <input
                     className="rename"
@@ -82,15 +84,20 @@ export function Rail() {
                     onChange={(e) => setRenaming({ id: site.id, value: e.target.value })}
                     onClick={(e) => e.stopPropagation()}
                     onBlur={() => { const v = renaming.value.trim(); setRenaming(null); if (v && v !== site.name) void renameSite(site.id, v); }}
-                    onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") setRenaming(null); }}
+                    onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") { e.preventDefault(); setRenaming(null); } }}
                   />
-                ) : <span className="t">{site.name}</span>}
-                <span className={cx("icon-btn x star", site.favorite && "set")} title={site.favorite ? "Unstar" : "Star: keep it at the top of the sidebar"} onClick={(e) => { e.stopPropagation(); void favoriteSite(site.id, !site.favorite); }}><Star filled={!!site.favorite} /></span>
-                {site.id === currentSiteId && <span className="icon-btn x" title="Site Memory · CLAUDE.md" onClick={(e) => { e.stopPropagation(); void openRules(); }}><Book /></span>}
-                {!board && showSiteTools && <span className="icon-btn x" title="Open in your code editor" onClick={(e) => { e.stopPropagation(); void openSiteInEditor(site.id); }}><Code /></span>}
-                {!board && showSiteTools && <span className="icon-btn x" title="Reveal in Finder" onClick={(e) => { e.stopPropagation(); void revealSite(site.id); }}><Folder /></span>}
-                <span className="icon-btn x" title="Remove from the sidebar (the folder stays on disk)" onClick={(e) => { e.stopPropagation(); askRemoveSite(site.id); }}><Trash /></span>
-              </button>
+                ) : <button className="t" onClick={() => void selectSite(site.id)} onDoubleClick={() => setRenaming({ id: site.id, value: site.name })} title={site.path}>{site.name}</button>}
+                {site.favorite && <Star filled />}
+                <button className="icon-btn" title="Site actions" aria-label="Site actions" aria-expanded={actions === site.id}
+                  onClick={() => setActions(actions === site.id ? null : site.id)}>•••</button>
+                {actions === site.id && <div className="site-actions" onClick={() => setActions(null)}>
+                  <button className="icon-btn" title={site.favorite ? "Unstar" : "Keep at top"} aria-label={site.favorite ? "Unstar" : "Keep at top"} onClick={() => void favoriteSite(site.id, !site.favorite)}><Star filled={!!site.favorite} /></button>
+                  {site.id === currentSiteId && <button className="icon-btn" title="Site memory" aria-label="Site memory" onClick={() => void openRules()}><Book /></button>}
+                  {!board && showSiteTools && <button className="icon-btn" title="Open in code editor" aria-label="Open in code editor" onClick={() => void openSiteInEditor(site.id)}><Code /></button>}
+                  {!board && showSiteTools && <button className="icon-btn" title="Reveal in Finder" aria-label="Reveal in Finder" onClick={() => void revealSite(site.id)}><Folder /></button>}
+                  <button className="icon-btn" title="Remove from sidebar" aria-label="Remove from sidebar" onClick={() => askRemoveSite(site.id)}><Trash /></button>
+                </div>}
+              </div>
             ))}
             {more && (
               <button className={cx("row more", siteMenuOpen && "on")} title="All sites (⌘⇧O)" onClick={() => setSiteMenuOpen(!siteMenuOpen)}><span className="t">All sites… ({sites.length})</span></button>
@@ -102,16 +109,16 @@ export function Rail() {
         {currentSiteId && (
           <div>
             <div className="section-h">
-              <span>Sessions</span>
+              <span>Conversations</span>
               <span className="actions">
-                <button className="icon-btn" title="New session" onClick={newSession}><Plus /></button>
+                <button className="icon-btn" title="New conversation" aria-label="New conversation" onClick={newSession}><Plus /></button>
               </span>
             </div>
             <div className="list">
               {currentSessionId === DRAFT && !draftContinues && (
-                <button className="row on"><Sparkle className="glyph" /><span className="t">New session</span></button>
+                <button className="row on"><Sparkle className="glyph" /><span className="t">New conversation</span></button>
               )}
-              {sessions.length === 0 && currentSessionId !== DRAFT && <div className="empty">No sessions for this site yet.</div>}
+              {sessions.length === 0 && currentSessionId !== DRAFT && <div className="empty">No conversations for this site yet.</div>}
               {(showAll ? sessions : sessions.slice(0, SESSION_CAP)).map((s) => {
                 const busy = transcripts[s.id]?.busy;
                 const live = !!running[s.id];
@@ -134,7 +141,7 @@ export function Rail() {
       <UpdateRow />
       <div className="rail-foot">
         {/* the CLI behind the conversation on screen: Codex for a codex: session, Claude Code otherwise */}
-        {currentSessionId?.startsWith("codex:") || (currentSessionId === DRAFT && (isCodexModel(draftModel) || (!claude?.ok && !!codex?.ok))) ? (
+        {codexActive ? (
           <>
             <span className={cx("status-dot", codex?.ok ? "live" : "")} />
             <span className="t">{codex?.ok ? `Codex ${codex.version ?? ""}` : "Codex not found"}</span>
@@ -145,7 +152,7 @@ export function Rail() {
             <span className="t">{claude?.ok ? `Claude Code ${claude.version ?? ""}` : "Claude Code not found"}</span>
           </>
         )}
-        <button className="icon-btn" title="Settings" onClick={() => setSettingsOpen(true)}><Gear /></button>
+        <button className="icon-btn" title="Settings" aria-label="Settings" onClick={() => setSettingsOpen(true)}><Gear /></button>
       </div>
     </aside>
   );
@@ -200,6 +207,7 @@ function SiteMenu() {
   useEffect(() => { listRef.current?.querySelector(".row.active")?.scrollIntoView({ block: "nearest" }); }, [active]);
   const pick = (site: Site) => { setSiteMenuOpen(false); if (site.id !== currentSiteId) void selectSite(site.id); };
   const onKey = (e: React.KeyboardEvent) => {
+    if (e.target instanceof HTMLButtonElement) return;
     if (e.key === "ArrowDown") { e.preventDefault(); setActive((i) => Math.min(rows.length - 1, i + 1)); }
     else if (e.key === "ArrowUp") { e.preventDefault(); setActive((i) => Math.max(0, i - 1)); }
     else if (e.key === "Enter") { e.preventDefault(); const r = rows[active]; if (r) pick(r); }
@@ -212,11 +220,11 @@ function SiteMenu() {
         <div className="scroll" ref={listRef}>
           {rows.length === 0 && <div className="empty">No site matches.</div>}
           {rows.map((site, i) => (
-            <button key={site.id} className={cx("row", i === active && "active", site.id === currentSiteId && "on")} onMouseEnter={() => setActive(i)} onClick={() => pick(site)} title={site.path}>
-              <span className="two"><span className="t">{site.name}</span><span className="p">{site.path}</span></span>
-              <span className={cx("icon-btn x star", site.favorite && "set")} title={site.favorite ? "Unstar" : "Star: keep it at the top of the sidebar"} onClick={(e) => { e.stopPropagation(); void favoriteSite(site.id, !site.favorite); }}><Star filled={!!site.favorite} /></span>
-              <span className="icon-btn x" title="Remove from the sidebar (the folder stays on disk)" onClick={(e) => { e.stopPropagation(); setSiteMenuOpen(false); askRemoveSite(site.id); }}><Trash /></span>
-            </button>
+            <div key={site.id} className={cx("row", i === active && "active", site.id === currentSiteId && "on")} onMouseEnter={() => setActive(i)}>
+              <button className="two" onClick={() => pick(site)} title={site.path}><span className="t">{site.name}</span><span className="p">{site.path}</span></button>
+              <button className={cx("icon-btn x star", site.favorite && "set")} title={site.favorite ? "Unstar" : "Star: keep it at the top of the sidebar"} aria-label={site.favorite ? "Unstar" : "Star: keep it at the top of the sidebar"} onClick={(e) => { e.stopPropagation(); void favoriteSite(site.id, !site.favorite); }}><Star filled={!!site.favorite} /></button>
+              <button className="icon-btn x" title="Remove from the sidebar (the folder stays on disk)" aria-label="Remove from the sidebar (the folder stays on disk)" onClick={(e) => { e.stopPropagation(); setSiteMenuOpen(false); askRemoveSite(site.id); }}><Trash /></button>
+            </div>
           ))}
         </div>
         <div className="foot">

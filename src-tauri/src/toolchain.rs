@@ -128,19 +128,18 @@ fn git_version(out: &str) -> String {
     out.split_whitespace().nth(2).unwrap_or(out.trim()).to_string()
 }
 
-/// `git config --get user.email`, read from the home folder so a repo-local identity elsewhere
+/// Git author name and email, read from the home folder so a repo-local identity elsewhere
 /// doesn't stand in for the one a new site will use. Exit code is 1 when unset, hence the None arm.
 async fn git_identity(git_path: &str, path_env: &str) -> bool {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-    let out = tokio::time::timeout(
-        Duration::from_secs(8),
-        Command::new(git_path).args(["config", "--get", "user.email"]).current_dir(home).env("PATH", path_env).env_remove("CLAUDECODE").output(),
-    )
-    .await;
-    match out {
-        Ok(Ok(o)) if o.status.success() => !String::from_utf8_lossy(&o.stdout).trim().is_empty(),
-        _ => false,
+    for key in ["user.name", "user.email"] {
+        let out = tokio::time::timeout(
+            Duration::from_secs(8),
+            Command::new(git_path).args(["config", "--get", key]).current_dir(&home).env("PATH", path_env).output(),
+        ).await;
+        if !matches!(out, Ok(Ok(o)) if o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty()) { return false; }
     }
+    true
 }
 
 async fn package_manager(path_env: &str) -> Option<PackageManager> {

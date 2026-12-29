@@ -453,6 +453,7 @@ pub async fn run(app: AppHandle, prompt: String) {
                         if v["existed"] == false { if let Some(f) = v["file"].as_str() { created.lock().unwrap().push(f.to_string()); } }
                     });
                 }
+                let snapshot = crate::undo::Turn::begin(&site.path, &state.path(), "smoke".into());
                 let _ = send("Create a new file `smoke-undo.txt` at the site root containing the single line `undo me` (use the Write tool), and use the Edit tool to append the line `// smoke-undo` to the end of `components/footer.tsx`. Do not run any commands. Reply with one sentence.", None).await;
                 let (r, files) = wait_turn_files(&mut rx, 240).await;
                 let created: Vec<String> = created.lock().unwrap().clone();
@@ -466,7 +467,10 @@ pub async fn run(app: AppHandle, prompt: String) {
                 else if !(files.iter().any(|f| f.ends_with(&edited)) && files.iter().any(|f| f.ends_with(&new_file))) { failed = Some(format!("the turn's tool_use blocks should name both files, got {files:?}")); }
                 else if created.len() != 1 || !created[0].ends_with(&new_file) { failed = Some(format!("agent://fs should report only smoke-undo.txt as created, got {created:?}")); }
                 if failed.is_none() {
-                    match crate::undo_files(&app, &site.id, files.clone(), created.clone()).await {
+                    match snapshot.and_then(|mut turn| {
+                        turn.finish(&files, &created, &state.path())?;
+                        turn.restore(&state.path())
+                    }) {
                         Ok(rep) => {
                             eprintln!("[smoke] undo report: restored={:?} deleted={:?} skipped={:?}", rep.restored, rep.deleted, rep.skipped);
                             let after_undo = git("after undo").map(|g| g.files).unwrap_or_default();

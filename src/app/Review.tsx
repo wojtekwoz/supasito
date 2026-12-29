@@ -35,21 +35,21 @@ export function ReviewTools({ ready }: { ready: boolean }) {
       <button className={cx("btn sm ghost annotate", annotating && "on")} aria-pressed={annotating} disabled={!ready}
         onClick={() => setAnnotating(!annotating)}><Bubble />Annotate</button>
       <button className={cx("chip toggle", tone)} aria-expanded={open} onClick={(e) => { void refresh(); setTop(e.currentTarget.getBoundingClientRect().bottom + 8); }}>
-        Agent-Ready {audit ? audit.score + "/100" : error ? "—" : "…"}
+        AI visibility {audit ? audit.score + "/100" : error ? "—" : "…"}
       </button>
       {open && <div className="audit-shade" onMouseDown={(e) => { if (e.target === e.currentTarget) setTop(0); }}>
-        <div className="audit-pop" style={{ top, maxHeight: `calc(100vh - ${top + 12}px)` }} role="dialog" aria-label="Agent-Ready Check">
-          <strong>Agent-Ready Check {audit && "· " + audit.score + "/100"}</strong>
+        <div className="audit-pop" style={{ top, maxHeight: `calc(100vh - ${top + 12}px)` }} role="dialog" aria-label="AI visibility">
+          <strong>AI visibility {audit && "· " + audit.score + "/100"}</strong>
           <p>{error ? "Couldn’t read this folder. Reopen to try again." : "Based on the site’s local files. Generated pages may differ."}</p>
           {audit?.checks.map((check) => (
             <div className="review-check" key={check.id}>
               <span role="img" aria-label={check.passed ? "Passed" : "Needs attention"} className={cx("status-dot", check.passed ? "ok" : ["robots", "content"].includes(check.id) ? "err" : "warn")} />
-              <div>{check.label}{!check.passed && <small>{check.fix}</small>}</div>
+              <div>{check.label}<small>{check.explanation}</small>{!check.passed && <small>{check.id === "robots" ? "Access is blocked or couldn’t be verified." : "Couldn’t confirm this in the local files."}</small>}</div>
             </div>
           ))}
           <div className="foot">
             <button className="btn sm ghost" onClick={() => setTop(0)}>Close</button>
-            {audit && audit.score < 100 && <button className="btn sm primary" disabled={busy} onClick={() => {
+            {audit && audit.checks.some((c) => !c.passed && c.id !== "robots") && <button className="btn sm primary" disabled={busy} onClick={() => {
               setTop(0); void send(auditPrompt(audit), { readiness: true });
             }}>{busy ? "Agent working…" : "Ask agent to fix"}</button>}
           </div>
@@ -66,7 +66,7 @@ const pct = (n: number) => Math.round(Math.max(0, Math.min(1, n)) * 10000) / 100
 export function Pins({ frame, notes }: { frame: Frame; notes: Annotation[] }) {
   const siteId = useStore((s) => s.currentSiteId)!;
   const route = useStore((s) => s.previewPath);
-  const viewport = useStore((s) => s.device === "phone" ? "mobile" : "desktop");
+  const viewport = useStore((s) => s.device === "phone" ? "mobile" : s.device);
   const active = useStore((s) => s.annotating);
   const add = useStore((s) => s.addNote);
   const update = useStore((s) => s.updateNote);
@@ -145,14 +145,37 @@ export function ReviewFooter({ notes }: { notes: Annotation[] }) {
   const send = useStore((s) => s.send);
   const busy = useSession()?.busy;
   const [approval, setApproval] = useState(false);
+  const [list, setList] = useState(false);
+  const update = useStore((s) => s.updateNote);
+  useEscape(list, () => setList(false));
   const pending = notes.filter((a) => a.status === "pending");
-  if (!active && !notes.length) return null;
+  const sendNotes = (items: Annotation[]) => {
+    setList(false);
+    void send(formatAnnotationsForAgent(items), { noteIds: items.map((a) => a.id) });
+  };
   return (
     <div className="review-footer">
-      <span>{pending.length} pending {pending.length === 1 ? "note" : "notes"}</span>
-      <button className="btn sm" disabled={!pending.length || busy} onClick={() =>
-        void send(formatAnnotationsForAgent(pending), { noteIds: pending.map((a) => a.id) })}>Fix all with agent</button>
-      <button className="btn sm ghost" onClick={() => setApproval(true)}>Send for approval</button>
+      {active && <span className="note-hint">Click anywhere on the preview to pin a note · Press Esc when done</span>}
+      <button className="btn sm ghost" onClick={() => setList(true)}>Review notes · {pending.length} open</button>
+      {pending.length > 0 && <button className="btn sm" disabled={busy} onClick={() => sendNotes(pending)}>Send all to agent</button>}
+      <button className="btn sm ghost" onClick={() => setApproval(true)}>Copy review summary</button>
+      {list && createPortal(<div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setList(false); }}>
+        <div className="modal" role="dialog" aria-label="Review notes">
+          <h2>Review notes · {pending.length} open</h2>
+          {!notes.length && <p>Choose Annotate, then click anywhere on the preview to leave a note.</p>}
+          {notes.map((a) => <div key={a.id} className="review-note">
+            <small>{a.route} · {a.viewport} · {a.status === "resolved" ? "Resolved" : "Open"}</small>
+            <p>{a.comment}</p>
+            <button className="btn sm" onClick={() => {
+              setList(false);
+              useStore.setState({ device: a.viewport === "mobile" ? "phone" : a.viewport, navigateRequest: { path: a.route, seq: Date.now() } });
+            }}>View page</button>
+            {a.status === "pending" && <button className="btn sm" disabled={busy} onClick={() => sendNotes([a])}>Send to agent</button>}
+            <button className="btn sm ghost" onClick={() => update(a.id, a.status === "pending" ? "resolved" : "pending")}>{a.status === "pending" ? "Resolve" : "Reopen"}</button>
+          </div>)}
+          <div className="foot"><button className="btn" onClick={() => setList(false)}>Done</button></div>
+        </div>
+      </div>, document.body)}
       {approval && createPortal(<ApprovalPacket notes={notes} close={() => setApproval(false)} />, document.body)}
     </div>
   );
@@ -184,8 +207,9 @@ export function ApprovalSummary({ packet, close }: { packet: string; close: () =
     }
   };
   return <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
-    <div className="modal" role="dialog" aria-label="Send for approval">
+    <div className="modal" role="dialog" aria-label="Copy review summary">
       <h2>Send for approval</h2>
+      <p>Copy this message and include a preview link or screenshots when you share it. Nothing is sent automatically.</p>
       <textarea className="rules" aria-label="Approval summary" readOnly value={packet} ref={summary} />
       <div className="foot">
         <button className="btn ghost" onClick={close}>Close</button>

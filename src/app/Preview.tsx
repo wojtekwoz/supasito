@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useDev, useDevLogOfCurrentSite, useSite, useStore, type Device } from "./store";
+import { siteBusy as isEditing, useDev, useDevLogOfCurrentSite, useSite, useStore, type Device } from "./store";
 import { cx } from "../util";
 import { Camera, Collapse, Crosshair, Desktop, Expand, External, Phone, Reload, Tablet, Terminal } from "../ui/Icons";
 import { Pins, ReviewFooter, ReviewTools } from "./Review";
@@ -38,7 +38,7 @@ export function Preview() {
   const restartDev = useStore((s) => s.restartDev);
   const freePortAndRestart = useStore((s) => s.freePortAndRestart);
   const setupPreview = useStore((s) => s.setupPreview);
-  const siteBusy = useStore((s) => (s.currentSiteId ? (s.sessions[s.currentSiteId] ?? []).some((x) => s.transcripts[x.id]?.busy) : false));
+  const siteBusy = useStore((s) => !!s.currentSiteId && isEditing(s, s.currentSiteId));
   const sites = useStore((s) => s.sites);
   const siteName = (id: string | null | undefined) => sites.find((x) => x.id === id)?.name;
   const prepareSite = useStore((s) => s.prepareSite);
@@ -61,6 +61,7 @@ export function Preview() {
   };
 
   const frame = useRef<HTMLIFrameElement>(null);
+  const [loaded, setLoaded] = useState<HTMLIFrameElement | null>(null);
   const [pathDraft, setPathDraft] = useState(previewPath);
   useEffect(() => setPathDraft(previewPath), [previewPath]);
 
@@ -75,7 +76,7 @@ export function Preview() {
       else if (d.type === "pick") setPicking(!!d.active);
       else if (d.type === "ready") { setPreviewInfo(String(d.page ?? "/"), String(d.title ?? "")); previewEvent("ready", `${d.page ?? "/"} "${d.title ?? ""}"`); }
       // Escape from the iframe dismisses the active tool first.
-      else if (d.type === "key" && d.key === "Escape") { if (useStore.getState().annotating) useStore.getState().setAnnotating(false); else if (useStore.getState().previewFull) setPreviewFull(false); }
+      else if (d.type === "key" && d.key === "Escape") window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
@@ -114,8 +115,8 @@ export function Preview() {
   const ready = dev?.status === "ready";
   const isMock = dev?.url === "mock:";
   useEffect(() => {
-    if (ready) recordView(device);
-  }, [ready, device, previewPath, site?.id, recordView]);
+    if (ready && loaded && loaded === frame.current) recordView(device);
+  }, [loaded, ready, device, site?.id, recordView]);
   // The iframe's src is fixed for the life of the mount; in-page navigation is reported back by the
   // picker script and never re-sets src (that would reload the page the user just navigated to).
   const mountPath = useRef("/");
@@ -138,10 +139,10 @@ export function Preview() {
   return (
     <section className="pane preview">
       <div className="titlebar drag" data-tauri-drag-region>
-        {shown.fullWidth && <button className={cx("icon-btn", full && "on")} title={full ? "Back to the sidebar and conversation (⌘\\ or Esc)" : "Preview at full width (⌘\\)"} onClick={() => setPreviewFull(!full)}>{full ? <Collapse /> : <Expand />}</button>}
+        {shown.fullWidth && <button className={cx("icon-btn", full && "on")} title={full ? "Back to the sidebar and conversation (⌘\\ or Esc)" : "Preview at full width (⌘\\)"} aria-label={full ? "Back to the sidebar and conversation (⌘\\ or Esc)" : "Preview at full width (⌘\\)"} onClick={() => setPreviewFull(!full)}>{full ? <Collapse /> : <Expand />}</button>}
         {shown.devices && <div className="seg">
           {(["desktop", "tablet", "phone"] as Device[]).map((d) => (
-            <button key={d} className={cx("icon-btn", device === d && "on")} title={d} onClick={() => setDevice(d)}>
+            <button key={d} className={cx("icon-btn", device === d && "on")} title={d === "phone" ? "Mobile" : d === "tablet" ? "Tablet" : "Desktop"} aria-label={d === "phone" ? "Mobile" : d === "tablet" ? "Tablet" : "Desktop"} aria-pressed={device === d} onClick={() => { setDevice(d); if (loaded === frame.current && loaded) recordView(d); }}>
               {d === "desktop" ? <Desktop /> : d === "tablet" ? <Tablet /> : <Phone />}
             </button>
           ))}
@@ -150,15 +151,15 @@ export function Preview() {
           <span className="host">{dev?.url && !isMock ? dev.url.replace(/^https?:\/\//, "") : "localhost"}</span>
           <input value={pathDraft} onChange={(e) => setPathDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") navigate(pathDraft); }} onBlur={() => setPathDraft(previewPath)} spellCheck={false} />
         </div>
-        {shown.previewPick && <button className={cx("icon-btn", picking && "on")} title="Pick an element" disabled={!ready} onClick={() => setPicking(!picking)}><Crosshair /></button>}
-        {shown.reload && <button className="icon-btn" title="Reload" disabled={!ready} onClick={() => { if ((window as any).__openPickerSeen) post({ type: "reload" }); else { mountPath.current = previewPath; reloadPreview(); } }}><Reload /></button>}
-        {shown.openBrowser && <button className="icon-btn" title="Open in browser" disabled={!ready || isMock} onClick={() => void openInBrowser()}><External /></button>}
-        {shown.screenshot && <button className="icon-btn" title="Attach a screenshot of the preview to your next message" disabled={!ready} onClick={() => void capturePreview()}><Camera /></button>}
-        {shown.devLog && <button className={cx("icon-btn", devLogOpen && "on")} title="Dev server log" onClick={toggleDevLog}><Terminal /></button>}
+        {shown.previewPick && <button className={cx("icon-btn", picking && "on")} title="Pick an element" aria-label="Pick an element" disabled={!ready} onClick={() => setPicking(!picking)}><Crosshair /></button>}
+        {shown.reload && <button className="icon-btn" title="Reload" aria-label="Reload" disabled={!ready} onClick={() => { if ((window as any).__openPickerSeen) post({ type: "reload" }); else { mountPath.current = previewPath; reloadPreview(); } }}><Reload /></button>}
+        {shown.openBrowser && <button className="icon-btn" title="Open in browser" aria-label="Open in browser" disabled={!ready || isMock} onClick={() => void openInBrowser()}><External /></button>}
+        {shown.screenshot && <button className="icon-btn" title="Attach a screenshot of the preview to your next message" aria-label="Attach a screenshot of the preview to your next message" disabled={!ready} onClick={() => void capturePreview()}><Camera /></button>}
+        {shown.devLog && <button className={cx("icon-btn", devLogOpen && "on")} title="Dev server log" aria-label="Dev server log" onClick={toggleDevLog}><Terminal /></button>}
         {shown.devStatus && <DevChip />}
         <div className="review-tools">
           <ReviewTools key={site.id} ready={ready} />
-          <button className="publish" onClick={openPublish} title={site.publish ? site.publish : "No publish command yet"}>
+          <button className="publish" onClick={openPublish} disabled={siteBusy} title={siteBusy ? "Wait for the assistant to finish editing" : git?.changed ? git.changed + " unpublished change" + (git.changed === 1 ? "" : "s") : "Review and publish"}>
             Publish{git && git.changed > 0 && <span className="n">{git.changed}</span>}
           </button>
         </div>
@@ -182,6 +183,8 @@ export function Preview() {
               src={src}
               srcDoc={isMock ? mockDoc(site.id) : undefined}
               onLoad={() => {
+                setLoaded(frame.current);
+                recordView(device);
                 previewEvent("iframe-load", src ?? "srcdoc");
                 post({ type: "ping" });
                 if (annotating || notes.length) post({ type: "review", active: true });
@@ -200,20 +203,20 @@ export function Preview() {
                   <p>Websites are built from parts made by other people, and this one's parts aren't on your Mac yet. Supasito can fetch them — it usually takes a minute.</p>
                   {noNode && <p className="danger">One thing first: this needs Node.js, which isn't on this Mac yet. Install the LTS version from nodejs.org, then come back here.</p>}
                   {newSite.running && <div className="log">{newSite.log.slice(-12).join("\n") || "Fetching…"}</div>}
-                  {newSite.error && <><p className="danger">That didn't work: {newSite.error}</p><p>Claude can look at the folder and sort it out for you.</p></>}
-                  {siteBusy && <p>Claude is on it; the preview starts when the turn ends.</p>}
+                  {newSite.error && <><p className="danger">That didn't work: {newSite.error}</p><p>Your assistant can look at the folder and sort it out for you.</p></>}
+                  {siteBusy && <p>Your assistant is working. The preview will start when it finishes.</p>}
                   <div style={{ display: "flex", gap: 8 }}>
                     <button className="btn primary" disabled={newSite.running || noNode || siteBusy} onClick={() => void prepareSite(site.id)}>{newSite.running ? "Getting ready…" : newSite.error ? "Try again" : "Get this site ready"}</button>
-                    {newSite.error && <button className="btn" disabled={siteBusy} onClick={() => void fixPreview(site.id, "installing what the site needs failed")}>Ask Claude to fix it</button>}
+                    {newSite.error && <button className="btn" disabled={siteBusy} onClick={() => void fixPreview(site.id, "installing what the site needs failed")}>Ask assistant to fix it</button>}
                   </div>
                   <p style={{ fontSize: 12 }}>Under the hood this runs <code>{site.packageManager ?? "npm"} install</code> in the site folder.</p>
                 </>
               ) : !site.dev ? (
                 <>
                   <h3 style={siteBusy ? { display: "flex", alignItems: "center", gap: 10 } : undefined}>{siteBusy && <span className="spinner" />}{siteBusy ? "Setting up the preview" : "This site can't be previewed yet"}</h3>
-                  <p>There is no dev server in this folder, so Supasito's first task is to set one up: Claude looks at the files, adds a <code>dev</code> script that serves the site with live reload, and installs what it needs. The site itself stays as it is.</p>
+                  <p>Your assistant can set up a local preview by adding a preview command to this folder and installing the tools it needs.</p>
                   {siteBusy
-                    ? <p>Claude is on it; the preview starts when the turn ends.</p>
+                    ? <p>Your assistant is working. The preview will start when it finishes.</p>
                     : <div><button className="btn primary" onClick={() => void setupPreview(site.id)}>Set up the preview</button></div>}
                   <p style={{ fontSize: 12 }}>Or add a <code>dev</code> script to package.json yourself, or a <code>supasito.json</code> with a <code>dev</code> command (<code>{"{port}"}</code> where the port goes).</p>
                 </>
@@ -230,12 +233,12 @@ export function Preview() {
               ) : dev?.status === "error" || dev?.status === "stopped" ? (
                 <>
                   <h3>{dev.status === "error" ? "The preview couldn't start" : "The preview stopped"}</h3>
-                  <p>{dev.status === "error" ? "The command that serves this site locally didn't come up. Claude can read the output below and fix it." : "The command that serves this site locally is no longer running."}</p>
+                  <p>{dev.status === "error" ? "The command that serves this site locally didn't come up. Your assistant can read the output below and fix it." : "The command that serves this site locally is no longer running."}</p>
                   {noNode && <p className="danger">Node.js isn't on this Mac, so the site can't be served. Install the LTS version from nodejs.org, then try again.</p>}
                   <div className="log">{devLog.slice(-14).join("\n") || dev.command}</div>
                   <div style={{ display: "flex", gap: 8 }}>
                     <button className="btn primary" onClick={() => void restartDev(site.id)}>Try again</button>
-                    <button className="btn" disabled={siteBusy} onClick={() => void fixPreview(site.id, `the dev command \`${dev.command || site.dev}\` ${dev.status === "error" ? "does not start" : "stopped on its own"}`)}>Ask Claude to fix it</button>
+                    <button className="btn" disabled={siteBusy} onClick={() => void fixPreview(site.id, `the dev command \`${dev.command || site.dev}\` ${dev.status === "error" ? "does not start" : "stopped on its own"}`)}>Ask assistant to fix it</button>
                   </div>
                 </>
               ) : (

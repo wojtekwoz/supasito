@@ -4,7 +4,7 @@ export type Annotation = {
   id: string;
   siteId: string;
   route: string;
-  viewport: "desktop" | "mobile";
+  viewport: "desktop" | "mobile" | "tablet";
   xPct: number;
   yPct: number;
   selector?: string;
@@ -31,14 +31,14 @@ type Review = { siteName: string; route: string; annotations: Annotation[]; audi
 
 export function buildApprovalPacket({ siteName, route, annotations, audit, changedFiles }: Review): string {
   const pending = annotations.filter((a) => a.status === "pending").length;
-  const fixes = audit?.checks.filter((c) => !c.passed).map((c) => "- " + c.fix) ?? [];
+  const fixes = audit?.checks.filter((c) => !c.passed).map((c) => "- " + c.label) ?? [];
   const files = changedFiles.length ? changedFiles.map((f) => `- \`${f}\``) : ["No file changes reported."];
   return [
     `# ${siteName} · Review for approval`,
-    `Please review \`${route}\` and let me know if we can publish or if anything needs adjusting.`,
+    `Before I publish, please check the desktop and mobile layouts for \`${route}\`. Reply “Approved” or send me the page and any changes you’d like.`,
     [`## Review notes · ${pending} open, ${annotations.length - pending} resolved`,
       ...annotations.map((a) => `- [${a.status === "resolved" ? "x" : " "}] ${a.comment} (${a.route} · ${a.viewport})`)].join("\n"),
-    [`## Agent readiness · ${audit ? audit.score + "/100" : "Not checked"}`, ...fixes].join("\n"),
+    [`## AI visibility · optional · ${audit ? audit.score + "/100" : "Not checked"}`, ...fixes].join("\n"),
     ["## Changed files", ...files].join("\n"),
   ].join("\n\n");
 }

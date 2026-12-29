@@ -47,7 +47,8 @@ export interface Backend {
   siteInstall(siteId: string): Promise<Site>;
   siteGitStatus(siteId: string): Promise<GitStatus>;
   siteGitInit(siteId: string): Promise<void>;
-  siteUndoFiles(siteId: string, files: string[], created: string[]): Promise<RestoreReport>;
+  siteFinishTurn(siteId: string, token: string, files: string[], created: string[]): Promise<void>;
+  siteUndoFiles(siteId: string, token: string): Promise<RestoreReport>;
   previewEvent(kind: string, detail: string): Promise<void>;
   siteSetLastSession(siteId: string, sessionId: string | null): Promise<void>;
   siteFavorite(siteId: string, on: boolean): Promise<Site>;
@@ -59,9 +60,9 @@ export interface Backend {
   devLog(siteId: string): Promise<string[]>;
   /** Stop whatever holds the port the site's dev command needs; resolves to a one-line report. */
   devFreePort(siteId: string): Promise<string>;
-  publishRun(siteId: string, target: PublishTarget): Promise<PublishResult>;
-  siteGitCommit(siteId: string, message: string): Promise<GitStatus>;
-  siteGitPush(siteId: string): Promise<string>;
+  publishRun(siteId: string, target: PublishTarget, revision: string): Promise<PublishResult>;
+  siteGitCommit(siteId: string, message: string, revision: string): Promise<GitStatus>;
+  siteGitPush(siteId: string, target: PublishTarget, revision: string): Promise<string>;
   siteGitDiff(siteId: string, files: string[]): Promise<string>;
   setBadge(count: number): Promise<void>;
   previewCapture(rect: { x: number; y: number; w: number; h: number }, scale: number): Promise<{ mediaType: string; data: string; bytes: number }>;
@@ -76,7 +77,7 @@ export interface Backend {
   /** Mid-session control requests (Claude Code 2.1.257: `set_model`, `apply_flag_settings`). Both resolve with the request id; a rejection arrives later as `agent://control_error`. */
   agentSetModel(sessionId: string, model: string): Promise<string>;
   agentApplySettings(sessionId: string, settings: Record<string, unknown>): Promise<string>;
-  agentSend(sessionId: string, text: string, selection: Selection | null, images: Attachment[], review?: ReviewTask): Promise<void>;
+  agentSend(siteId: string, token: string | null, sessionId: string, text: string, selection: Selection | null, images: Attachment[], review?: ReviewTask): Promise<void>;
   siteSetPublish(siteId: string, command: string, key: "publish" | "preview"): Promise<Site>;
   agentRespond(sessionId: string, requestId: string, response: unknown): Promise<void>;
   agentInterrupt(sessionId: string): Promise<void>;
@@ -97,6 +98,13 @@ export interface Backend {
 }
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+/** Native sheets give consequential actions a specific button label on macOS. */
+export async function confirmAction(title: string, message: string, okLabel: string) {
+  if (!isTauri) return window.confirm(title + "\n\n" + message);
+  const { confirm } = await import("@tauri-apps/plugin-dialog");
+  return confirm(message, { title, okLabel, cancelLabel: "Cancel" });
+}
 
 async function tauriBackend(): Promise<Backend> {
   const { invoke } = await import("@tauri-apps/api/core");
@@ -130,7 +138,8 @@ async function tauriBackend(): Promise<Backend> {
     siteInstall: (siteId) => invoke("site_install", { siteId }),
     siteGitStatus: (siteId) => invoke("site_git_status", { siteId }),
     siteGitInit: (siteId) => invoke("site_git_init", { siteId }),
-    siteUndoFiles: (siteId, files, created) => invoke("site_undo_files", { siteId, files, created }),
+    siteFinishTurn: (siteId, token, files, created) => invoke("site_finish_turn", { siteId, token, files, created }),
+    siteUndoFiles: (siteId, token) => invoke("site_undo_files", { siteId, token }),
     previewEvent: (kind, detail) => invoke("preview_event", { kind, detail }),
     siteSetLastSession: (siteId, sessionId) => invoke("site_set_last_session", { siteId, sessionId }),
     siteFavorite: (siteId, on) => invoke("site_favorite", { siteId, on }),
@@ -141,9 +150,9 @@ async function tauriBackend(): Promise<Backend> {
     devStatus: (siteId) => invoke("dev_status", { siteId }),
     devLog: (siteId) => invoke("dev_log", { siteId }),
     devFreePort: (siteId) => invoke("dev_free_port", { siteId }),
-    publishRun: (siteId, target) => invoke("publish_run", { siteId, target }),
-    siteGitCommit: (siteId, message) => invoke("site_git_commit", { siteId, message }),
-    siteGitPush: (siteId) => invoke("site_git_push", { siteId }),
+    publishRun: (siteId, target, revision) => invoke("publish_run", { siteId, target, revision }),
+    siteGitCommit: (siteId, message, revision) => invoke("site_git_commit", { siteId, message, revision }),
+    siteGitPush: (siteId, target, revision) => invoke("site_git_push", { siteId, target, revision }),
     siteGitDiff: (siteId, files) => invoke("site_git_diff", { siteId, files }),
     setBadge: (count) => invoke("set_badge", { count }),
     previewCapture: (rect, scale) => invoke("preview_capture", { x: rect.x, y: rect.y, w: rect.w, h: rect.h, scale }),
@@ -157,7 +166,7 @@ async function tauriBackend(): Promise<Backend> {
     agentStart: (siteId, resume, overrides) => invoke("agent_start", { siteId, resume, overrides: overrides ?? null }),
     agentSetModel: (sessionId, model) => invoke("agent_set_model", { sessionId, model }),
     agentApplySettings: (sessionId, settings) => invoke("agent_apply_settings", { sessionId, settings }),
-    agentSend: (sessionId, text, selection, images) => invoke("agent_send", { sessionId, text, selection, images: images.map((i) => ({ mediaType: i.mediaType, data: i.data })) }),
+    agentSend: (siteId, token, sessionId, text, selection, images) => invoke("agent_send", { siteId, token, sessionId, text, selection, images: images.map((i) => ({ mediaType: i.mediaType, data: i.data })) }),
     siteSetPublish: (siteId, command, key) => invoke("site_set_publish", { siteId, command, key }),
     agentRespond: (sessionId, requestId, response) => invoke("agent_respond", { sessionId, requestId, response }),
     agentInterrupt: (sessionId) => invoke("agent_interrupt", { sessionId }),

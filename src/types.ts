@@ -77,7 +77,7 @@ export type PermissionRequest = {
 
 export type Attachment = { id: string; name: string; mediaType: string; data: string; size: number };
 
-export type GitStatus = { isGit: boolean; changed: number; files: string[]; branch?: string | null; remote?: string | null };
+export type GitStatus = { revision: string; isGit: boolean; changed: number; files: string[]; branch?: string | null; remote?: string | null };
 export type PublishTarget = "preview" | "production";
 export type Tool = { ok: boolean; path?: string | null; version?: string | null };
 /** `loggedIn` comes from `claude auth status`; null when the CLI is too old to answer. */

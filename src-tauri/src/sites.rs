@@ -188,7 +188,7 @@ impl Site {
         if self.cloned_from.is_some() {
             if let Some(branch) = &self.default_branch {
                 if self.publish.is_none() { self.publish = Some(format!("git push origin HEAD:{branch}")); }
-                if self.preview.is_none() { self.preview = Some("git push --force origin HEAD:supasito-preview".into()); }
+                if self.preview.is_none() { self.preview = Some("git push origin HEAD:supasito-preview".into()); }
             }
         }
         self.env_missing = crate::remote::env_needs(root, self.framework.as_deref()).map(|n| n.keys.into_iter().map(|k| k.name).collect()).unwrap_or_default();
@@ -230,6 +230,7 @@ pub fn is_workspace_root(root: &Path) -> bool {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct GitStatus {
+    pub revision: String,
     pub is_git: bool,
     pub changed: usize,
     pub files: Vec<String>,
@@ -239,10 +240,10 @@ pub struct GitStatus {
 }
 
 /// Status of the site folder only (a site may be a subfolder of its repository). `files` are
-/// site-relative, as the UI shows them and hands them back to `git_diff` and `git_restore`.
+/// site-relative, as the UI shows them and hands them back to `git_diff`.
 pub fn git_status(path: &str, path_env: &str) -> Result<GitStatus, String> {
     if git_toplevel(Path::new(path)).is_none() {
-        return Ok(GitStatus { is_git: false, changed: 0, files: vec![], branch: None, remote: None });
+        return Ok(GitStatus { revision: String::new(), is_git: false, changed: 0, files: vec![], branch: None, remote: None });
     }
     // porcelain paths are repo-relative; `--show-prefix` is the site's path inside the repo ("apps/web/", or "" at the top)
     let prefix = std::process::Command::new("git").env("PATH", path_env).args(["-C", path, "rev-parse", "--show-prefix"]).output().ok()
@@ -250,7 +251,8 @@ pub fn git_status(path: &str, path_env: &str) -> Result<GitStatus, String> {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
     // `-z`: NUL-separated and never quoted (plain porcelain quotes paths with spaces, which diff and undo then cannot find)
-    let out = std::process::Command::new("git").env("PATH", path_env).args(["-C", path, "status", "--porcelain", "-z", "--", "."]).output().map_err(|e| e.to_string())?;
+    let out = std::process::Command::new("git").env("PATH", path_env).args(["-C", path, "status", "--porcelain", "--untracked-files=all", "-z", "--", "."]).output().map_err(|e| e.to_string())?;
+    if !out.status.success() { return Err("Couldn’t check the files in this site.".into()); }
     let text = String::from_utf8_lossy(&out.stdout);
     let site_relative = |p: &str| p.strip_prefix(prefix.as_str()).unwrap_or(p).to_string();
     let mut files: Vec<String> = Vec::new();
@@ -269,7 +271,31 @@ pub fn git_status(path: &str, path_env: &str) -> Result<GitStatus, String> {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty());
-    Ok(GitStatus { is_git: true, changed: files.len(), files, branch, remote })
+    // Detect a second edit even when the file count hasn't changed.
+    use std::hash::{Hash, Hasher};
+    let mut stamp = std::collections::hash_map::DefaultHasher::new();
+    let head = std::process::Command::new("git").env("PATH", path_env).args(["-C", path, "rev-parse", "--verify", "HEAD"]).output().map_err(|e| e.to_string())?;
+    head.stdout.hash(&mut stamp);
+    out.stdout.hash(&mut stamp);
+    branch.hash(&mut stamp);
+    remote.hash(&mut stamp);
+    for name in &files {
+        let file = Path::new(path).join(name);
+        match file.symlink_metadata() {
+            Ok(m) if m.is_symlink() => file.read_link().map_err(|e| e.to_string())?.hash(&mut stamp),
+            Ok(m) => { m.len().hash(&mut stamp); m.modified().ok().hash(&mut stamp); }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(GitStatus { revision: format!("{:x}", stamp.finish()), is_git: true, changed: files.len(), files, branch, remote })
+}
+
+pub fn verify_revision(path: &str, path_env: &str, revision: &str) -> Result<(), String> {
+    if git_status(path, path_env)?.revision != revision {
+        return Err("Your website changed. Review the latest version before publishing.".into());
+    }
+    Ok(())
 }
 
 /// Push the current branch to origin, setting upstream if needed.
@@ -289,7 +315,7 @@ pub fn git_commit(path: &str, message: &str, path_env: &str) -> Result<GitStatus
     };
     let add = run(&["add", "-A", "--", "."])?;
     if !add.status.success() { return Err(String::from_utf8_lossy(&add.stderr).trim().to_string()); }
-    let commit = run(&["commit", "-q", "-m", msg])?;
+    let commit = run(&["commit", "-q", "-m", msg, "--only", "--", "."])?;
     if !commit.status.success() {
         let err = String::from_utf8_lossy(&commit.stderr).trim().to_string();
         if err.contains("Please tell me who you are") || err.contains("user.email") {
@@ -468,12 +494,35 @@ fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub async fn run_publish(app: AppHandle, site: &Site, cmd: &str, path_env: &str) -> Result<Value, String> {
+pub fn preview_command(site: &Site) -> Result<&'static str, String> {
+    // Arbitrary shell scripts (including compound commands) cannot promise preview isolation.
+    match site.preview.as_deref().map(str::trim) {
+        Some("vercel deploy --yes") => Ok("vercel deploy --yes"),
+        Some("wrangler versions upload") => Ok("wrangler versions upload"),
+        Some("netlify deploy") => Ok("netlify deploy"),
+        Some("git push origin HEAD:supasito-preview" | "git push --force origin HEAD:supasito-preview")
+            if site.default_branch.as_deref() != Some("supasito-preview")
+                && !site.publish.as_deref().is_some_and(|s| s.contains("supasito-preview")) =>
+                Ok("git push origin HEAD:refs/heads/supasito-preview"),
+        _ => Err("Choose a supported preview preset. This command could change the live site.".into()),
+    }
+}
+
+pub async fn run_publish(app: AppHandle, site: &Site, cmd: &str, preview: bool, path_env: &str) -> Result<Value, String> {
     use tauri::Manager;
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let mut command = tokio::process::Command::new(&shell);
+    let mut command = if preview {
+        // The allowlisted preview commands need neither a shell nor its startup scripts.
+        let mut words = cmd.split_ascii_whitespace();
+        let mut command = tokio::process::Command::new(words.next().ok_or("Choose a preview preset.")?);
+        command.args(words);
+        command
+    } else {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        let mut command = tokio::process::Command::new(shell);
+        command.args(["-lc", cmd]);
+        command
+    };
     command
-        .args(["-lc", cmd])
         .env("PATH", path_env)
         .env("CI", "1")
         .current_dir(&site.path)
@@ -498,7 +547,7 @@ pub async fn run_publish(app: AppHandle, site: &Site, cmd: &str, path_env: &str)
     }
     let status = child.wait().await.map_err(|e| e.to_string())?;
     app.state::<crate::state::AppState>().publishes.lock().await.remove(&site_id);
-    let url = lines.iter().rev().find_map(|l| l.split_whitespace().find(|w| w.starts_with("https://")).map(|w| w.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/').to_string()));
+    let url = if !status.success() { None } else { lines.iter().rev().find_map(|l| l.split_whitespace().find(|w| w.starts_with("https://")).map(|w| w.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/').to_string())) };
     Ok(json!({ "ok": status.success(), "code": status.code(), "url": url, "log": lines }))
 }
 
@@ -570,57 +619,12 @@ pub fn mark_trusted(path: &str) {
     }
 }
 
-/// Resolve a file path (absolute or site-relative) to a path inside the site, or None.
-fn inside_site(root: &Path, f: &str) -> Option<PathBuf> {
-    let candidate = if Path::new(f).is_absolute() { PathBuf::from(f) } else { root.join(f) };
-    let root_c = root.canonicalize().ok()?;
-    // canonicalise the deepest existing ancestor so symlinks and `..` cannot escape
-    let mut probe = candidate.clone();
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    while !probe.exists() {
-        tail.push(probe.file_name()?.to_os_string());
-        probe = probe.parent()?.to_path_buf();
-    }
-    let mut resolved = probe.canonicalize().ok()?;
-    for seg in tail.iter().rev() { resolved.push(seg); }
-    if resolved.starts_with(&root_c) { Some(resolved) } else { None }
-}
-
 #[derive(Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreReport {
     pub restored: Vec<String>,
     pub deleted: Vec<String>,
     pub skipped: Vec<String>,
-}
-
-/// Undo a turn. Tracked files go back to HEAD; files in `created` (which did not exist before
-/// the turn) are deleted; anything else is left alone and reported. Requires a git repo.
-pub fn git_restore(path: &str, files: &[String], created: &[String], path_env: &str) -> Result<RestoreReport, String> {
-    let root = Path::new(path);
-    if git_toplevel(root).is_none() { return Err("This folder is not a git repository, so there is nothing to restore from.".into()); }
-    let root_c = root.canonicalize().map_err(|e| e.to_string())?;
-    let mut report = RestoreReport::default();
-    let created_set: std::collections::HashSet<PathBuf> = created.iter().filter_map(|f| inside_site(root, f)).collect();
-    for f in files {
-        let Some(full) = inside_site(root, f) else { report.skipped.push(f.clone()); continue };
-        let rel = full.strip_prefix(&root_c).map(|r| r.to_string_lossy().to_string()).unwrap_or_else(|_| f.clone());
-        let tracked = std::process::Command::new("git").env("PATH", path_env)
-            .args(["-C", path, "ls-files", "--error-unmatch", "--", &rel]).output()
-            .map(|o| o.status.success()).unwrap_or(false);
-        if tracked {
-            let out = std::process::Command::new("git").env("PATH", path_env)
-                .args(["-C", path, "checkout", "--", &rel]).output().map_err(|e| e.to_string())?;
-            if !out.status.success() { return Err(format!("git checkout {rel}: {}", String::from_utf8_lossy(&out.stderr).trim())); }
-            report.restored.push(rel);
-        } else if created_set.contains(&full) {
-            if full.is_file() { std::fs::remove_file(&full).map_err(|e| format!("remove {rel}: {e}"))?; }
-            report.deleted.push(rel);
-        } else {
-            report.skipped.push(rel);
-        }
-    }
-    Ok(report)
 }
 
 impl Site {
@@ -693,6 +697,19 @@ pub fn claude_extras(root: &Path, top: Option<&Path>) -> Option<ClaudeExtras> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_commands_cannot_target_live() {
+        let mut site = Site::default();
+        for cmd in ["git push origin HEAD:main", "vercel deploy --prod --yes", "netlify deploy && git push", "npm run deploy"] {
+            site.preview = Some(cmd.into());
+            assert!(preview_command(&site).is_err());
+        }
+        site.preview = Some("git push --force origin HEAD:supasito-preview".into());
+        assert_eq!(preview_command(&site).unwrap(), "git push origin HEAD:refs/heads/supasito-preview");
+        site.default_branch = Some("supasito-preview".into());
+        assert!(preview_command(&site).is_err());
+    }
 
     fn starter() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("../starters/next").canonicalize().unwrap() }
 
@@ -823,13 +840,17 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "one").unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-qm", "init"]);
+        std::fs::write(dir.join("keep.txt"), "pre-existing untracked").unwrap();
+        let mut turn = crate::undo::Turn::begin(path, &env, "turn".into()).unwrap();
         std::fs::write(dir.join("a.txt"), "two").unwrap();
         std::fs::write(dir.join("new.txt"), "created").unwrap();
-        std::fs::write(dir.join("keep.txt"), "pre-existing untracked").unwrap();
-        let r = git_restore(path, &[format!("{path}/a.txt"), "new.txt".into(), "keep.txt".into(), "../outside.txt".into()], &["new.txt".into()], &env).unwrap();
+        assert!(turn.finish(&["../outside.txt".into()], &[], &env).is_err());
+        assert!(turn.finish(&["new.txt".into()], &[], &env).is_err());
+        turn.finish(&["a.txt".into(), "new.txt".into()], &["new.txt".into()], &env).unwrap();
+        let r = turn.restore(&env).unwrap();
         assert_eq!(r.restored, vec!["a.txt"]);
         assert_eq!(r.deleted, vec!["new.txt"]);
-        assert_eq!(r.skipped, vec!["keep.txt", "../outside.txt"]);
+        assert!(r.skipped.is_empty());
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one");
         assert!(!dir.join("new.txt").exists());
         assert!(dir.join("keep.txt").exists(), "untracked files that existed before the turn are left alone");
@@ -871,19 +892,25 @@ mod tests {
         std::fs::write(dir.join("pnpm-lock.yaml"), "").unwrap();
         assert_eq!(Site::from_path(site).unwrap().package_manager.as_deref(), Some("pnpm"), "pnpm-lock.yaml at the workspace root wins");
 
+        let mut turn = crate::undo::Turn::begin(site, &env, "turn".into()).unwrap();
         std::fs::write(web.join("a.txt"), "two").unwrap();
         std::fs::write(dir.join("outside.txt"), "not the site").unwrap();
         let g = git_status(site, &env).unwrap();
         assert!(g.is_git);
         assert_eq!((g.changed, g.files.clone()), (1, vec!["a.txt".to_string()]), "site-relative, and the change outside apps/web is not counted");
 
-        let r = git_restore(site, &["a.txt".into()], &[], &env).unwrap();
+        turn.finish(&["a.txt".into()], &[], &env).unwrap();
+        let r = turn.restore(&env).unwrap();
         assert_eq!(r.restored, vec!["a.txt"]);
         assert_eq!(std::fs::read_to_string(web.join("a.txt")).unwrap(), "one");
         assert_eq!(git_status(site, &env).unwrap().changed, 0);
 
         std::fs::write(web.join("a.txt"), "three").unwrap();
+        assert!(verify_revision(site, &env, &g.revision).is_err());
+        git(&["add", "outside.txt"]);
         assert_eq!(git_commit(site, "scoped", &env).unwrap().changed, 0);
+        assert_eq!(git(&["diff", "--cached", "--name-only"]).trim(), "outside.txt");
+        git(&["reset", "-q", "--", "outside.txt"]);
         assert_eq!(git(&["status", "--porcelain"]).trim(), "?? outside.txt\n?? pnpm-lock.yaml", "commit staged only the site folder");
         std::fs::remove_file(dir.join("outside.txt")).unwrap();
         std::fs::remove_file(dir.join("pnpm-lock.yaml")).unwrap();
@@ -914,9 +941,10 @@ mod tests {
         git(&["add", "-A"]);
         git(&["commit", "-qm", "init"]);
 
+        git(&["mv", "apps/web/a.txt", "apps/web/b.txt"]);
+        let mut turn = crate::undo::Turn::begin(site, &env, "turn".into()).unwrap();
         std::fs::write(web.join("sub dir/my file.txt"), "two").unwrap();
         std::fs::write(web.join("new file.txt"), "created").unwrap();
-        git(&["mv", "apps/web/a.txt", "apps/web/b.txt"]);
         let g = git_status(site, &env).unwrap();
         let mut files = g.files.clone();
         files.sort();
@@ -925,7 +953,8 @@ mod tests {
 
         let diff = git_diff(site, &["sub dir/my file.txt".into()], &env).unwrap();
         assert!(diff.contains("-one") && diff.contains("+two"), "diff finds the file: {diff}");
-        let r = git_restore(site, &["sub dir/my file.txt".into()], &[], &env).unwrap();
+        turn.finish(&["sub dir/my file.txt".into()], &[], &env).unwrap();
+        let r = turn.restore(&env).unwrap();
         assert_eq!(r.restored, vec!["sub dir/my file.txt"]);
         assert!(r.skipped.is_empty());
         assert_eq!(std::fs::read_to_string(web.join("sub dir/my file.txt")).unwrap(), "one");

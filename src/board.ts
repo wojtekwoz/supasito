@@ -55,7 +55,7 @@ export function parseRamble(text: string, sites: BoardSite[], fallback?: string)
   let title = details[0] ?? "";
   if (/pricing/i.test(clean) && /contrast|faint/i.test(clean)) title = "Improve pricing CTA contrast";
   if (title.length > 64) title = title.slice(0, 63).replace(/\s+\S*$/, "") + "…";
-  return { siteId: fallback || sites[0]?.id || "", title, details, cadence };
+  return { siteId: fallback || "", title, details, cadence };
 }
 
 export type Message = { author: string; text: string; at: number };

@@ -31,10 +31,14 @@ assert.match(empty, /Not checked/);
 const dev = { siteId: "demo", port: 3000, url: "mock:", status: "ready" as const, command: "pnpm dev" };
 const input = { dev, logs: ["Failed to compile"], viewed: { desktop: true }, notes: annotations, audit, route: "/" };
 const gate = publishChecks(input);
-assert.deepEqual(gate.rows.map((r) => r.tone), ["err", "warn", "warn", "err"]);
+assert.deepEqual(gate.rows.map((r) => r.tone), ["err", "unknown", "warn", "warn", "err"]);
 assert.deepEqual(gate.review.noteIds, ["1", "2"]);
-assert.ok(gate.warning && gate.prompt.includes(prompt) && gate.prompt.includes("llms.txt"));
+assert.ok(gate.warning && gate.prompt.includes(prompt) && !gate.prompt.includes("llms.txt") && !gate.review.readiness);
 const ready = publishChecks({ ...input, logs: [...input.logs, "✓ Compiled successfully"], viewed: { desktop: true, phone: true },
   notes: [done], audit: { ...audit, score: 100, status: "ready" } });
 assert.equal(ready.warning, false);
+assert.equal(ready.rows[1].detail, "Not checked locally");
+const blocked = publishChecks({ ...input, logs: [], notes: [], viewed: { desktop: true, phone: true } });
+assert.ok(blocked.warning && !blocked.repairable);
+assert.doesNotMatch(blocked.prompt, /robots|metadata|crawler|JSON-LD/);
 console.log("Annotations, approval and publish checks passed");

@@ -10,6 +10,8 @@ pub struct Sources {
     llms: bool,
     robots: Option<String>,
     sitemap: bool,
+    robots_route: Option<String>,
+    sample_details: bool,
     pages: Vec<String>,
 }
 
@@ -36,10 +38,14 @@ pub fn inspect(path: &str) -> Result<Sources, String> {
             .map_err(|e| e.to_string())?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     };
+    let route = |name: &str| ["app", "src/app"].iter().find_map(|dir|
+        ["ts", "js"].iter().find_map(|ext| file(&format!("{dir}/{name}.{ext}"))));
     let mut sources = Sources {
         llms: asset("llms.txt").is_some(),
         robots: asset("robots.txt").map(read).transpose()?,
-        sitemap: asset("sitemap.xml").is_some(),
+        sitemap: asset("sitemap.xml").is_some() || route("sitemap").is_some(),
+        robots_route: route("robots").map(read).transpose()?,
+        sample_details: file("site.ts").map(read).transpose()?.is_some_and(|s| s.contains("example.com")),
         pages: vec![],
     };
     for rel in [
@@ -80,6 +86,13 @@ pub fn inspect(path: &str) -> Result<Sources, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_starter_routes_and_placeholders() {
+        let data = inspect(concat!(env!("CARGO_MANIFEST_DIR"), "/../starters/next")).unwrap();
+        assert!(data.sample_details && data.sitemap && data.robots_route.unwrap().contains("userAgent"));
+        assert!(data.pages.iter().any(|page| page.contains("export const metadata")));
+    }
 
     #[test]
     fn reads_only_site_entry_points() {

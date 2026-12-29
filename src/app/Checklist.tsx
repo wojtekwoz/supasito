@@ -84,18 +84,18 @@ export function toolRows(t: Toolchain | null): Row[] {
       : { key: "claude", label: "Claude Code", ok: true, detail: [c.version, c.loggedIn ? `signed in${c.authMethod && c.authMethod !== "none" ? ` (${c.authMethod})` : ""}` : null].filter(Boolean).join(" · ") };
   const getNode = <>Download the LTS installer from <Ext href="https://nodejs.org/en/download">nodejs.org</Ext>{brew ? <> or run <Cmd>brew install node</Cmd></> : null}, then click Check again.</>;
   const node: Row = !t.node.ok
-    ? { key: "node", label: "Node.js", ok: false, detail: "Not found", fix: <>Runs your site's dev server, and npm comes with it. {getNode}</> }
+    ? { key: "node", label: "Node.js", ok: false, detail: "Not found", fix: <>Runs your local preview and includes npm. {getNode}</> }
     : nodeTooOld(t)
       ? { key: "node", label: "Node.js", ok: false, warn: true, detail: `${t.node.version} · too old`, fix: <>The starter needs Node {NODE_MIN} or newer. {getNode}</> }
       : { key: "node", label: "Node.js", ok: true, detail: t.node.version ?? "" };
   const gitFor = <>Supasito uses git for Undo and Publish. </>;
   const git: Row = !t.git.ok
     ? t.git.path === "/usr/bin/git"
-      ? { key: "git", label: "git", ok: false, detail: "Command line tools not installed", fix: <>{gitFor}In Terminal, run <Cmd>xcode-select --install</Cmd>, click Install in the dialog macOS opens, and wait for it to finish.</> }
-      : { key: "git", label: "git", ok: false, detail: "Not found", fix: <>{gitFor}Install it from <Ext href="https://git-scm.com/downloads/mac">git-scm.com</Ext>{brew ? <> or run <Cmd>brew install git</Cmd></> : <> — or run <Cmd>xcode-select --install</Cmd>, which includes git</>}.</> }
+      ? { key: "git", label: "Git", ok: false, detail: "Command line tools not installed", fix: <>{gitFor}In Terminal, run <Cmd>xcode-select --install</Cmd>, click Install in the dialog macOS opens, and wait for it to finish.</> }
+      : { key: "git", label: "Git", ok: false, detail: "Not found", fix: <>{gitFor}Install it from <Ext href="https://git-scm.com/downloads/mac">git-scm.com</Ext>{brew ? <> or run <Cmd>brew install git</Cmd></> : <> — or run <Cmd>xcode-select --install</Cmd>, which includes git</>}.</> }
     : t.gitIdentity === false
-      ? { key: "git", label: "git", ok: false, warn: true, detail: `${t.git.version ?? ""} · no name set`.trim(), fix: <>git saves each version under your name, and won't save any until it has one. In Terminal, run both:<Cmd block>git config --global user.name "Your Name"</Cmd><Cmd block>git config --global user.email you@example.com</Cmd></> }
-      : { key: "git", label: "git", ok: true, detail: t.git.version ?? "" };
+      ? { key: "git", label: "Git", ok: false, warn: true, detail: `${t.git.version ?? ""} · author details missing`.trim(), fix: <>Set your own name and email in GitHub Desktop under Settings → Git so Git can credit your backups.</> }
+      : { key: "git", label: "Git", ok: true, detail: t.git.version ?? "" };
   // Codex is the optional second agent: never blocks, but say what was found so a GPT model is not a surprise.
   const x = t.codex;
   const codex: Row = !x?.ok
@@ -109,7 +109,8 @@ export function toolRows(t: Toolchain | null): Row[] {
     : t.node.ok
       ? { key: "pm", label: "Packages", ok: false, detail: "npm not found", fix: <>Installs what the site needs. npm normally comes with Node.js — reinstall it from <Ext href="https://nodejs.org/en/download">nodejs.org</Ext>.</> }
       : { key: "pm", label: "Packages", ok: null, detail: "Comes with Node.js", optional: true };
-  return [claude, codex, node, git, packageManager];
+  const purpose: Record<string, string> = { node: "Runs the local preview", pm: "Installs website tools", git: "Saves version history", claude: "Edits your site", codex: "Edits your site" };
+  return [node, packageManager, claude, codex, git].map((row) => ({ ...row, detail: [purpose[row.key], row.detail].filter(Boolean).join(" · ") }));
 }
 
 
@@ -137,16 +138,18 @@ export function Checklist({ compact }: { compact?: boolean }) {
   const recheck = useStore((s) => s.recheckTools);
   const setSettingsOpen = useStore((s) => s.setSettingsOpen);
   const [checking, setChecking] = useState(false);
-  const rows = toolRows(tools);
+  const rows = toolRows(tools).filter((row) => compact || !row.optional || row.ok || row.key === "pm");
+  const ready = tools && [tools.node.ok && !nodeTooOld(tools), !!tools.packageManager, !agentBlocked(tools), tools.git.ok && !toolsWarn(tools)].filter(Boolean).length;
   const again = () => { setChecking(true); void recheck().finally(() => setChecking(false)); };
   return (
     <div className={cx("checklist", compact && "compact")}>
+      <strong role="status">{ready === null ? "Checking your Mac…" : ready + " of 4 ready"}</strong>
       {rows.map((r) => (
         <div key={r.key} className={cx("check", r.ok === true && "ok", r.ok === false && (r.warn ? "warn" : !r.optional && "missing"))}>
           <span className={cx("check-dot", r.ok === true && "ok", r.ok === false && (r.warn ? "warn" : "no"))} />
           <span className="label">{r.label}</span>
           <span className="detail">{r.detail}</span>
-          {r.fix && <span className="fix">{r.fix}</span>}
+          {r.fix && !r.ok && <span className="fix">{r.key === "codex" && !tools?.node.ok && !tools?.codex?.ok ? "Install Node.js first, then check again." : r.fix}</span>}
         </div>
       ))}
       <div className="actions">

@@ -185,7 +185,7 @@
   }, true);
 
   document.addEventListener('keydown', (e) => {
-    if (active && e.key === 'Escape') { setActive(false); post({ type: 'pick', active: false }); }
+    if (active && e.key === 'Escape') { e.preventDefault(); setActive(false); post({ type: 'pick', active: false }); }
   }, true);
 
   // While the page has the keyboard, Escape never reaches the app window, so full-width mode could not be

@@ -1,6 +1,6 @@
 import { memoryFields, readMemory, writeMemory } from "../memory";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useDev, useDevLogOfCurrentSite, useStore } from "./store";
+import { siteBusy, useDev, useDevLogOfCurrentSite, useStore } from "./store";
 import { publishChecks } from "../publishChecks";
 import { Branch, Check, Chevron, Folder, Plus, Shield, Sparkle } from "../ui/Icons";
 import { Checklist, nodeTooOld } from "./Checklist";
@@ -8,7 +8,7 @@ import { PlanRows } from "./Usage";
 import { EFFORT_HINTS, baseModel, effortsFor, hasLongContext, isCodexModel, isEffort } from "../models";
 import { UI_GROUPS } from "./ui";
 import { cx } from "../util";
-import { openExternal } from "../backend";
+import { confirmAction, openExternal } from "../backend";
 import { looksLikeAddress, webLinkOf } from "../repo";
 import type { CloneError } from "../types";
 
@@ -227,12 +227,12 @@ export function RemoveSiteDialog() {
   const sessionRunning = useStore((s) => !!site && (s.sessions[site.id] ?? []).some((x) => s.running[x.id]));
   const devUp = useStore((s) => !!site && (s.dev[site.id]?.status === "ready" || s.dev[site.id]?.status === "starting"));
   if (!site) return null;
-  const stops = [sessionRunning && "its running session", devUp && "its dev server"].filter(Boolean) as string[];
+  const stops = [sessionRunning && "its running conversation", devUp && "its local preview"].filter(Boolean) as string[];
   return (
     <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) askRemoveSite(null); }}>
-      <div className="modal">
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Remove site">
         <h2>Remove {site.name} from the sidebar?</h2>
-        <p style={{ margin: 0, color: "var(--ink-2)" }}>This only takes the site off the list. Nothing is deleted: the folder stays where it is, with your code, its git history and your Claude Code sessions. Open it again any time with the folder button.</p>
+        <p style={{ margin: 0, color: "var(--ink-2)" }}>This only takes the site off the list. Your files, version history and conversations stay on your Mac. Reopen this folder to see your review notes again.</p>
         <div className="url" title={site.path}>{site.path}</div>
         {stops.length > 0 && <p style={{ margin: 0, color: "var(--ink-2)" }}>Supasito will stop {stops.join(" and ")} first.</p>}
         <div className="foot">
@@ -248,20 +248,21 @@ const PRESETS: { label: string; production: string; preview: string }[] = [
   { label: "Vercel", production: "vercel deploy --prod --yes", preview: "vercel deploy --yes" },
   { label: "Cloudflare", production: "wrangler deploy", preview: "wrangler versions upload" },
   { label: "Netlify", production: "netlify deploy --prod", preview: "netlify deploy" },
-  // the branch is the site's own default (`presetsFor`); a preview branch of Supasito's own is safe to force-push
-  { label: "Git push", production: "git push origin HEAD:main", preview: "git push --force origin HEAD:supasito-preview" },
+  // The live branch follows the site default. Previews have a dedicated branch.
+  { label: "GitHub", production: "git push origin HEAD:main", preview: "git push origin HEAD:supasito-preview" },
 ];
 
 const presetsFor = (site: { defaultBranch?: string | null } | null) =>
-  PRESETS.map((x) => (x.label === "Git push" ? { ...x, production: `git push origin HEAD:${site?.defaultBranch || "main"}` } : x));
+  PRESETS.map((x) => (x.label === "GitHub" ? { ...x, production: `git push origin HEAD:${site?.defaultBranch || "main"}` } : x));
 const isPush = (cmd: string | null | undefined) => /^\s*git\s+push\b/.test(cmd ?? "");
 
-export function Preflight({ gate }: { gate: ReturnType<typeof publishChecks> }) {
+export function Preflight({ gate, checkMobile }: { gate: ReturnType<typeof publishChecks>; checkMobile?: () => void }) {
   return <div className="preflight">
-    <strong>Pre-Publish Check</strong>
+    <strong>Before publishing</strong>
     {gate.rows.map((row) => (
       <div className="review-check" key={row.label}>
-        <span className={cx("status-dot", row.tone)} />{row.label}<small>{row.detail}</small>
+        <span className={cx("status-dot", row.tone)} />{row.label}<small>{row.detail === "Check mobile" && checkMobile ? "" : row.detail}</small>
+        {row.label === "Mobile and desktop" && checkMobile && <button className="btn sm" onClick={checkMobile}>Check mobile</button>}
       </div>
     ))}
   </div>;
@@ -275,6 +276,7 @@ export function PublishDialog() {
   const viewed = useStore((s) => s.viewed);
   const annotations = useStore((s) => s.annotations);
   const audit = useStore((s) => s.audit);
+  const auditError = useStore((s) => s.auditError);
   const send = useStore((s) => s.send);
   const setPublishOpen = useStore((s) => s.setPublishOpen);
   const site = useStore((s) => s.sites.find((x) => x.id === s.currentSiteId) ?? null);
@@ -287,44 +289,48 @@ export function PublishDialog() {
   const [editing, setEditing] = useState(false);
   const [prod, setProd] = useState("");
   const [prev, setPrev] = useState("");
-  const [target, setTarget] = useState<"preview" | "production">("production");
+  const [target, setTarget] = useState<"preview" | "production">("preview");
   const [commit, setCommit] = useState(true);
-  const [push, setPush] = useState(true);
+  const [push, setPush] = useState(false);
+  const busy = useStore((s) => !!s.currentSiteId && siteBusy(s, s.currentSiteId));
   const [message, setMessage] = useState("");
   const lastPrompt = session ? [...session.items].reverse().find((i) => i.kind === "user")?.text ?? "" : "";
   useEffect(() => {
     if (!p.open) return;
+    setCommit(true);
     setEditing(!site?.publish && !site?.preview);
     setProd(site?.publish ?? "");
     setPrev(site?.preview ?? "");
-    setTarget(!site?.preview ? "production" : !site.publish ? "preview" : p.target);
+    setTarget("preview");
+    setPush(false);
     setMessage(lastPrompt.split("\n")[0].slice(0, 72) || "Update site");
-  }, [p.open, site?.publish, site?.preview]);
+  }, [p.open]);
   if (!p.open) return null;
   const gate = publishChecks({ dev, logs, viewed, route, audit, notes: annotations.filter((a) => a.siteId === site?.id) });
   const changed = git?.changed ?? 0;
   const canCommit = !!git?.isGit && changed > 0;
   const canPush = !!git?.remote;
   const save = async () => {
-    await setPublishCommand(prod, "publish");
-    await setPublishCommand(prev, "preview");
+    if (!await setPublishCommand(prod, "publish") || !await setPublishCommand(prev, "preview")) return;
+    setTarget("preview");
     setEditing(false);
   };
-  const go = () => void runPublish(target, { commit: canCommit && commit, message, push: canPush && push && (commit || changed === 0) });
-  const phase = p.running ? "running" : editing ? "editing" : p.cancelled ? "cancelled" : p.url || p.done ? "done" : p.error ? "failed" : "ready";
+  const go = () => void runPublish(target, { commit: canCommit && (commit || isPush(cmdFor(target))), message, push: target === "production" && canPush && push && (commit || changed === 0) });
+  const phase = p.running ? "running" : editing ? "editing" : p.cancelled ? "cancelled" : p.error ? "failed" : p.done ? "done" : "ready";
   const pushed = isPush(p.target === "preview" ? site?.preview : site?.publish);
-  const title = { running: p.step === "commit" ? "Committing…" : p.step === "push" ? "Pushing to origin…" : p.target === "preview" ? "Publishing a preview…" : "Publishing to production…", editing: "How should this site be published?", cancelled: "Publish cancelled", done: pushed ? "Pushed to GitHub" : p.target === "preview" ? "Preview is up" : "Published", failed: "Publish failed", ready: `Publish ${site?.name ?? ""}` }[phase];
+  const step = { "": "Preparing", check: "Checking for changes", commit: "Saving a backup", push: "Syncing to GitHub", deploy: "Uploading to your host" }[p.step];
+  const title = { running: step + "…", editing: "Where do you host your website?", cancelled: "Publish cancelled", done: pushed ? "Synced to GitHub" : p.target === "preview" ? "Preview is up" : "Published", failed: "We couldn't publish your website", ready: "Publish " + (site?.name ?? "") }[phase];
   const cmdFor = (t: "preview" | "production") => (t === "preview" ? site?.preview : site?.publish);
   return (
     <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !p.running) setPublishOpen(false); }}>
-      <div className="modal publish-dialog">
+      <div className="modal publish-dialog" role="dialog" aria-modal="true" aria-label={title}>
         <h2>{title}</h2>
         {phase === "editing" && (
           <>
-            <p style={{ margin: 0, color: "var(--ink-2)" }}>Supasito runs one command from the site folder for each target and shows you the result. Both are saved in <code>supasito.json</code>.</p>
+            <p style={{ margin: 0, color: "var(--ink-2)" }}>Choose a hosting service you’ve already connected to this folder. Use a preset for a safe preview.</p>
             <div className="presets">{presetsFor(site).map((x) => <button key={x.label} className={"btn sm" + (prod === x.production ? " primary" : "")} onClick={() => { setProd(x.production); setPrev(x.preview); }}>{x.label}</button>)}</div>
-            <div className="row2"><label>Production</label><input className="text-input" autoFocus placeholder="e.g. vercel deploy --prod --yes" value={prod} onChange={(e) => setProd(e.target.value)} /></div>
-            <div className="row2"><label>Preview</label><input className="text-input" placeholder="optional, e.g. vercel deploy --yes" value={prev} onChange={(e) => setPrev(e.target.value)} /></div>
+            <details><summary>Advanced commands</summary><div className="row2"><label>Live</label><input className="text-input" placeholder="e.g. vercel deploy --prod --yes" value={prod} onChange={(e) => setProd(e.target.value)} /></div>
+            <div className="row2"><label>Preview</label><input className="text-input" placeholder="optional, e.g. vercel deploy --yes" value={prev} onChange={(e) => setPrev(e.target.value)} /></div></details>
             <div className="foot">
               <button className="btn ghost" onClick={() => (site?.publish || site?.preview ? setEditing(false) : setPublishOpen(false))}>Cancel</button>
               <button className="btn primary" disabled={!prod.trim() && !prev.trim()} onClick={() => void save()}>Save</button>
@@ -335,29 +341,41 @@ export function PublishDialog() {
           <>
             <div className="targets">
               {(["preview", "production"] as const).map((t) => (
-                <button key={t} className={"target" + (target === t ? " on" : "") + (cmdFor(t) ? "" : " off")} disabled={!cmdFor(t)} onClick={() => setTarget(t)}>
-                  <b>{t === "preview" ? "Preview" : "Production"}</b>
-                  <span>{t === "preview" ? "A shareable test link. The live site doesn't change." : "Goes live for everyone."}</span>
-                  <code>{cmdFor(t) ?? "no command set"}</code>
+                <button key={t} className={"target" + (target === t && cmdFor(t) ? " on" : "") + (cmdFor(t) ? "" : " off")} aria-pressed={target === t && !!cmdFor(t)} disabled={!cmdFor(t)} onClick={() => setTarget(t)}>
+                  <b>{t === "preview" ? "Preview" : "Live"}</b>
+                  <span>{t === "preview" ? "Create a test version. Your live branch stays unchanged." : "Goes live for everyone."}</span>
+                  {!cmdFor(t) && <span>Not configured</span>}
                 </button>
               ))}
             </div>
-            <Preflight gate={gate} />
-            {git?.isGit && (
-              <div className="opts">
-                <label className={canCommit ? "" : "muted"}><input type="checkbox" disabled={!canCommit} checked={canCommit && commit} onChange={(e) => setCommit(e.target.checked)} /> {canCommit ? `Commit ${changed} changed file${changed === 1 ? "" : "s"} first` : "Nothing to commit"}</label>
-                {canCommit && commit && <input className="text-input" value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Commit message" />}
-                {isPush(cmdFor(target)) ? <label className="muted">Publishing is a push to GitHub{git.remote ? ` (${git.remote.replace(/^.*[:/]([^/]+\/[^/]+?)(\.git)?$/, "$1")})` : ""}</label> : <label className={canPush && (commit || !canCommit) ? "" : "muted"} title={!canPush ? "No origin remote configured" : canCommit && !commit ? "Tick commit first: only committed changes can be pushed" : git.remote ?? ""}><input type="checkbox" disabled={!canPush || (canCommit && !commit)} checked={canPush && push && (commit || !canCommit)} onChange={(e) => setPush(e.target.checked)} /> {canPush ? `Push to origin (${git.remote?.replace(/^.*[:/]([^/]+\/[^/]+?)(\.git)?$/, "$1")})${canCommit && !commit ? " · needs the commit" : ""}` : "Push to origin (no remote yet)"}</label>}
-              </div>
-            )}
+            <details><summary>Advanced commands</summary>
+              <p>Preview · <code>{site?.preview || "Not set"}</code></p>
+              <p>Live · <code>{site?.publish || "Not set"}</code></p>
+              <button className="btn sm" onClick={() => setEditing(true)}>Change commands</button>
+            </details>
+            <Preflight gate={gate} checkMobile={() => {
+              setPublishOpen(false);
+              const st = useStore.getState();
+              if (st.device === "phone") st.reloadPreview();
+              else st.setDevice("phone");
+            }} />
+            {target === "production" && audit?.sampleDetails && <div className="sample-warning">This site still uses example.com. Check the web address and contact email before going live.</div>}
+            {git?.isGit && <div className="opts">
+              {canCommit && <>
+                <label><input type="checkbox" disabled={isPush(cmdFor(target))} checked={commit || isPush(cmdFor(target))} onChange={(e) => setCommit(e.target.checked)} /> Save a backup of {changed} changed file{changed === 1 ? "" : "s"}</label>
+                {(commit || isPush(cmdFor(target))) && <input className="text-input" value={message} onChange={(e) => setMessage(e.target.value)} aria-label="Describe this version" placeholder="Describe this version" />}
+                <details><summary>Review {changed} changed file{changed === 1 ? "" : "s"}</summary>{git.files.map((file) => <div key={file}>{file}</div>)}</details>
+              </>}
+              {isPush(cmdFor(target)) ? <span className="muted">{target === "preview" ? "Uploads only to the supasito-preview branch." : "Syncs saved versions to the live branch on GitHub."}</span> :
+                target === "production" && canPush && <label><input type="checkbox" disabled={canCommit && !commit} checked={push && (commit || !canCommit)} onChange={(e) => setPush(e.target.checked)} /> Sync backup to GitHub · may update the live site</label>}
+            </div>}
             <div className="foot">
-              <button className="btn ghost" onClick={() => setEditing(true)} style={{ marginRight: "auto" }}>Change commands</button>
-              <button className="btn" onClick={() => setPublishOpen(false)}>Cancel</button>
-              {gate.warning && <button className="btn primary" disabled={session?.busy} onClick={() => {
+              <button className="btn ghost" onClick={() => setPublishOpen(false)}>Cancel</button>
+              {gate.repairable && <button className="btn" disabled={busy} onClick={() => {
                 setPublishOpen(false); void send(gate.prompt, gate.review);
-              }}>{session?.busy ? "Agent working…" : "Fix with agent"}</button>}
-              <button className={gate.warning ? "btn" : "btn primary"} autoFocus={!gate.warning} disabled={!cmdFor(target)} onClick={go}>
-                {gate.warning ? "Publish anyway" : target === "preview" ? "Publish preview" : "Publish to production"}
+              }}>Fix with agent</button>}
+              <button className="btn primary" disabled={!cmdFor(target) || busy || !git || (!audit && !auditError)} onClick={go}>
+                {busy ? "Assistant working…" : !cmdFor(target) ? "Choose a destination" : target === "preview" ? "Publish preview" : "Publish live"}
               </button>
             </div>
           </>
@@ -373,17 +391,18 @@ export function PublishDialog() {
         )}
         {(phase === "done" || phase === "failed" || phase === "cancelled") && (
           <>
-            {p.log.length > 0 && <div className="log">{p.log.join("\n")}</div>}
-            {p.url && <div className="url"><Check style={{ width: 14, height: 14, color: "var(--ok)", verticalAlign: -2 }} /> <a href={p.url} target="_blank" rel="noreferrer">{p.url}</a></div>}
-            {phase === "done" && !p.url && <p style={{ margin: 0, color: "var(--ink-2)" }}>{pushed ? (p.target === "preview" ? "Pushed to the supasito-preview branch. If your host builds from GitHub, it makes a preview link from it in a minute or two; the link shows up on GitHub and in your host's dashboard." : "If your host builds from GitHub, the live site updates in a minute or two.") : "The command finished without printing a link."}</p>}
-            {p.error && <div className="err">{p.error}</div>}
-            {phase === "cancelled" && <p style={{ margin: 0, color: "var(--ink-2)" }}>The publish command was stopped. Nothing was confirmed as live; check your hosting dashboard if it had already started uploading.</p>}
+            {phase === "failed" && <strong>Stopped while {step.toLowerCase()}.</strong>}
+            {p.log.length > 0 && <details><summary>Details</summary><div className="log">{p.log.join("\n")}</div></details>}
+            {phase === "done" && p.url && <div className="url"><Check style={{ width: 14, height: 14, color: "var(--ok)", verticalAlign: -2 }} /> <a href={p.url} target="_blank" rel="noreferrer">{p.url}</a></div>}
+            {phase === "done" && !p.url && <p style={{ margin: 0, color: "var(--ink-2)" }}>{pushed ? (p.target === "preview" ? "Pushed to the supasito-preview branch. If your host builds from GitHub, it makes a preview link from it in a minute or two. The link shows up on GitHub and in your host's dashboard." : "If your host builds from GitHub, the live site updates in a minute or two.") : "The command finished without printing a link."}</p>}
+            {phase === "failed" && p.error && <div className="err">{p.error}</div>}
+            {phase === "cancelled" && <p style={{ margin: 0, color: "var(--ink-2)" }}>The publish command was stopped. Check your hosting dashboard if it had already started uploading.</p>}
             <div className="foot">
-              <button className="btn ghost" onClick={() => setEditing(true)} style={{ marginRight: "auto" }}>Change commands</button>
+              <button className="btn ghost" onClick={() => { useStore.getState().openPublish(); setEditing(true); }} style={{ marginRight: "auto" }}>Change commands</button>
               <button className="btn" onClick={() => setPublishOpen(false)}>Close</button>
               {phase !== "done" && (p.behind && site
-                ? <button className="btn primary" onClick={() => void mergeFromRemote(site.id)}>Ask Claude to bring them in</button>
-                : <button className="btn primary" onClick={go}>Try again</button>)}
+                ? <button className="btn primary" onClick={() => void mergeFromRemote(site.id)}>Ask assistant to bring them in</button>
+                : <button className="btn primary" onClick={() => useStore.getState().openPublish()}>Try again</button>)}
             </div>
           </>
         )}
@@ -410,7 +429,7 @@ export function EnvDialog() {
         <h2>Private settings for this site</h2>
         {!e.needs && !e.error && <div className="add-line muted"><span className="spinner" /><span>Reading the example file…</span></div>}
         {e.needs && <>
-          <p className="env-lead">The site's <code>{e.needs.example}</code> lists these. They're saved on this Mac in <code>{e.needs.file}</code>, which isn't uploaded to GitHub, and they don't go into the conversation. Leave any you don't have empty.</p>
+          <p className="env-lead">The site's <code>{e.needs.example}</code> lists these. They're saved on this Mac in <code>{e.needs.file}</code>, which Supasito adds to .gitignore. If Git already tracks this file, saving will stop. These values stay out of the conversation. Leave any you don't have empty.</p>
           <div className="env-keys">
             {e.needs.keys.map((k, i) => (
               <label key={k.name} className="env-key" htmlFor={`env-${k.name}`}>
@@ -440,13 +459,23 @@ export function RulesDialog() {
 
 function MemoryEditor() {
   const r = useStore((s) => s.rules);
-  const closeRules = useStore((s) => s.closeRules);
+  const dismiss = useStore((s) => s.closeRules);
   const saveRules = useStore((s) => s.saveRules);
   const site = useStore((s) => s.sites.find((x) => x.id === s.currentSiteId));
   const [raw, setRaw] = useState(false);
   const [text, setText] = useState(r.text);
   const [fields, setFields] = useState(() => readMemory(r.text));
   const content = raw ? text : writeMemory(text, fields);
+  const closeRules = async () => {
+    if (!r.saving && (content === r.text || await confirmAction("Discard your changes?", "Your edits to site memory haven’t been saved.", "Discard changes"))) dismiss();
+  };
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); closeRules(); }
+    };
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+  }, [content, r]);
   const disabled = r.saving || r.loading || r.readFailed || content === r.text;
   const toggle = (showRaw: boolean) => {
     if (showRaw === raw) return;
@@ -456,26 +485,27 @@ function MemoryEditor() {
   };
   return (
     <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !r.saving) closeRules(); }}>
-      <div className="modal memory-dialog" role="dialog" aria-label="Site Memory" onKeyDown={(e) => {
+      <div className="modal memory-dialog" role="dialog" aria-modal="true" aria-label="Site memory" onKeyDown={(e) => {
         if ((e.metaKey || e.ctrlKey) && e.key === "s") { e.preventDefault(); if (!disabled) void saveRules(content); }
       }}>
-        <h2>Site Memory · {site?.name}</h2>
-        <p>Claude and Codex use these notes from <code>CLAUDE.md</code> in your site folder. Keep private details out of this file.</p>
+        <h2>Site memory · {site?.name}</h2>
+        <p>Teach Supasito about your business and style.</p>
+        <p>Saved in <code>CLAUDE.md</code> in your site folder. Leave out passwords and private details.</p>
         <div className="tabs">
-          <button className={!raw ? "on" : ""} aria-pressed={!raw} onClick={() => toggle(false)}>Guided Memory</button>
-          <button className={raw ? "on" : ""} aria-pressed={raw} onClick={() => toggle(true)}>Raw Rules</button>
+          <button className={!raw ? "on" : ""} aria-pressed={!raw} onClick={() => toggle(false)}>Guided</button>
+          <button className={raw ? "on" : ""} aria-pressed={raw} onClick={() => toggle(true)}>Advanced (Markdown)</button>
         </div>
         {r.loading ? <div className="log">Loading…</div> : !r.readFailed && (raw ? (
-          <textarea aria-label="Raw Rules" className="rules" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />
+          <textarea aria-label="Advanced (Markdown)" className="rules" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />
         ) : memoryFields.map(([name, hint], i) => (
-          <label key={name}>{name}
+          <label key={name}>{["Business and services", "Brand voice", "Design and layout", "AI visibility"][i]}
             <textarea className="text-input" rows={2} placeholder={hint} value={fields[i] ?? ""}
               onChange={(e) => setFields(fields.map((value, j) => i === j ? e.target.value : value))} />
           </label>
         )))}
         {r.error && <div className="err">{r.error}</div>}
         <div className="foot">
-          <button className="btn ghost" disabled={r.saving} onClick={closeRules}>Cancel</button>
+          <button className="btn ghost" disabled={r.saving} onClick={() => void closeRules()}>Cancel</button>
           <button className="btn primary" disabled={disabled} onClick={() => void saveRules(content)}>{r.saving ? "Saving…" : "Save"}</button>
         </div>
       </div>
@@ -491,8 +521,9 @@ export function DiffDialog() {
   const lines = d.text.split("\n");
   return (
     <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) closeDiff(); }}>
-      <div className="modal wide">
-        <h2>What changed</h2>
+      <div className="modal wide" role="dialog" aria-modal="true" aria-label="Changes">
+        <h2>{d.files.length} {d.files.length === 1 ? "file" : "files"} changed</h2>
+        <span className="muted">All unsaved differences in these files since the last backup, including other edits.</span>
         <p style={{ margin: 0, color: "var(--ink-2)", fontSize: 12.5 }}>{d.files.map((f) => f.replace(root + "/", "")).join(" · ")}</p>
         {d.loading ? <div className="log">Loading…</div> : d.error ? <div className="err">{d.error}</div> : (
           <div className="diffview">
@@ -554,10 +585,10 @@ export function SettingsDialog() {
   };
   return (
     <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-      <div className="modal">
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Settings">
         <h2>Settings</h2>
         <div className="tabs" role="tablist">
-          <button role="tab" aria-selected={tab === "claude"} className={cx(tab === "claude" && "on")} onClick={() => setTab("claude")}>Claude</button>
+          <button role="tab" aria-selected={tab === "claude"} className={cx(tab === "claude" && "on")} onClick={() => setTab("claude")}>Assistants</button>
           <button role="tab" aria-selected={tab === "interface"} className={cx(tab === "interface" && "on")} onClick={() => setTab("interface")}>Interface</button>
           <button role="tab" aria-selected={tab === "updates"} className={cx(tab === "updates" && "on")} onClick={() => setTab("updates")}>Updates{update ? " ·" : ""}</button>
           <button role="tab" aria-selected={tab === "feedback"} className={cx(tab === "feedback" && "on")} onClick={() => setTab("feedback")}>Got feedback?</button>
@@ -658,8 +689,8 @@ export function SettingsDialog() {
             <option value="bypassPermissions">Never ask (dangerous)</option>
           </select>
         </div>
-        <p style={{ margin: 0, color: "var(--ink-3)", fontSize: 12 }}>Defaults for sessions started after saving. The chips in the bar under the conversation show the exact model in use and change model, effort and fast mode for that session alone. Claude's reasoning shows in a collapsed "Thinking" row on every reply.</p>
-        <div className="row2" style={{ alignItems: "start" }}><label style={{ paddingTop: 2 }}>Plan usage</label><PlanRows windows={planUsage?.windows ?? []} at={planUsage?.at ?? null} /></div>
+        <p style={{ margin: 0, color: "var(--ink-3)", fontSize: 12 }}>Defaults for new conversations. The chips in the bar under the conversation show the exact model in use and change model, effort and fast mode for that conversation alone. Claude's reasoning shows in a collapsed "Thinking" row on every reply.</p>
+        <div className="row2" style={{ alignItems: "start" }}><label style={{ paddingTop: 2 }}>Plan usage</label><PlanRows provider={planUsage?.provider} windows={planUsage?.windows ?? []} at={planUsage?.at ?? null} /></div>
         <div className="foot">
           <button className="btn ghost" onClick={() => setOpen(false)}>Cancel</button>
           <button className="btn primary" onClick={() => { void save(form).then(() => setOpen(false)); }}>Save</button>

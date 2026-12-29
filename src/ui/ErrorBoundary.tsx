@@ -15,8 +15,9 @@ export class ErrorBoundary extends Component<Props, State> {
           <div className="titlebar drag" data-tauri-drag-region />
           <div className="welcome">
             <div className="box">
-              <h2>This pane hit an error</h2>
-              <p style={{ color: "var(--err)" }}>{String(this.state.error.message || this.state.error)}</p>
+              <h2>We couldn’t show this part of Supasito</h2>
+              <p>Try loading it again. If this keeps happening, reopen Supasito.</p>
+              <details><summary>Details</summary>{String(this.state.error.message || this.state.error)}</details>
               <div className="actions"><button className="btn primary" onClick={() => this.setState({ error: null })}>Try again</button></div>
             </div>
           </div>

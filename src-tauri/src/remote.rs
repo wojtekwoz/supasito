@@ -69,6 +69,22 @@ pub async fn sync(path: &str, path_env: &str, apply: bool) -> SyncStatus {
 
 // ---------- the branch Publish pushes to ----------
 
+/// Check the actual remote before a preview, even if the cached default has changed.
+pub async fn check_preview_branch(path: &str, path_env: &str) -> Result<(), String> {
+    // ls-remote uses the fetch URL. A different push URL or multiple receivers
+    // would make its answer insufficient to protect every default branch.
+    let unavailable = "Couldn’t confirm a single GitHub destination for this preview.";
+    let fetch = git(path, path_env, &["remote", "get-url", "origin"], 10).await.map_err(|_| unavailable)?;
+    let push = git(path, path_env, &["remote", "get-url", "--push", "--all", "origin"], 10).await.map_err(|_| unavailable)?;
+    if push != fetch || push.lines().count() != 1 { return Err(unavailable.into()); }
+    let head = git(path, path_env, &["ls-remote", "--symref", "origin", "HEAD"], 30).await
+        .map_err(|_| "Couldn’t verify the live branch. Check your connection and try again.")?;
+    match head.lines().find_map(|line| line.strip_prefix("ref: refs/heads/")?.strip_suffix("\tHEAD")) {
+        None | Some("supasito-preview") => Err("Couldn’t confirm a separate preview branch. Check the default branch on GitHub.".into()),
+        Some(_) => Ok(()),
+    }
+}
+
 /// The remote's default branch as the clone recorded it (`refs/remotes/origin/HEAD`), read from the file so site
 /// detection does not start a process.
 pub fn default_branch(root: &Path) -> Option<String> {
@@ -183,6 +199,19 @@ fn quote_env(v: &str) -> String {
     else { format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"")) }
 }
 
+/// Check before showing the form and again at save time in case the index changed.
+pub async fn check_env_privacy(root: &Path, file: &str, path_env: &str) -> Result<(), String> {
+    if crate::sites::git_toplevel(root).is_none() { return Ok(()); }
+    let dir = root.to_string_lossy();
+    let unavailable = "Couldn’t check version history. Nothing was saved. Check Git and try again.";
+    let tracked = git(&dir, path_env, &["ls-files", "--cached", "--", file], 10).await.map_err(|_| unavailable)?;
+    // A staged deletion drops the file from the index while HEAD still contains it.
+    if !tracked.is_empty() || !git(&dir, path_env, &["diff", "--cached", "--name-only", "--", file], 10).await.map_err(|_| unavailable)?.is_empty() {
+        return Err(format!("Git already tracks {file}. Nothing was saved. Stop tracking it before adding private settings."));
+    }
+    Ok(())
+}
+
 /// Write the values into `file` (one of `REAL_ENV`): an existing line for a key is replaced, everything else is kept,
 /// the file is readable only by the user, and it is added to `.gitignore` when git would otherwise pick it up.
 pub async fn env_save(root: &Path, file: &str, values: &[(String, String)], path_env: &str) -> Result<(), String> {
@@ -193,7 +222,30 @@ pub async fn env_save(root: &Path, file: &str, values: &[(String, String)], path
         if v.contains('\n') || v.contains('\r') { return Err(format!("{k} can't contain a line break")); }
     }
     let path = root.join(file);
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let gi = root.join(".gitignore");
+    let read = |file: &Path| -> Result<String, String> {
+        match file.symlink_metadata() {
+            Ok(meta) if !meta.is_file() => Err("Private settings require regular files, not links.".into()),
+            Ok(_) => std::fs::read_to_string(file).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(e) => Err(e.to_string()),
+        }
+    };
+    let existing = read(&path)?;
+    let mut ignore = read(&gi)?;
+    let repo = crate::sites::git_toplevel(root).is_some();
+    let dir = root.to_string_lossy();
+    check_env_privacy(root, file, path_env).await?;
+    // Protect sites that have not turned on version history yet, too.
+    if !ignore.lines().any(|line| line == file || line == format!("/{file}")) {
+        if !ignore.is_empty() && !ignore.ends_with('\n') { ignore.push('\n'); }
+        ignore.push_str(&format!("{file}\n"));
+        std::fs::write(&gi, ignore).map_err(|e| format!("Couldn’t protect {file} in .gitignore. Nothing was saved. {e}"))?;
+    }
+    if repo {
+        git(&dir, path_env, &["check-ignore", "-q", "--", file], 10).await
+            .map_err(|_| format!("Git may still upload {file}. Check .gitignore and try again. Nothing was saved."))?;
+    }
     let mut lines: Vec<String> = existing.lines().map(String::from).collect();
     for (k, v) in &values {
         let line = format!("{k}={}", quote_env(v.trim()));
@@ -202,22 +254,17 @@ pub async fn env_save(root: &Path, file: &str, values: &[(String, String)], path
     }
     let mut text = lines.join("\n");
     text.push('\n');
-    std::fs::write(&path, text).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)); }
-    if crate::sites::git_toplevel(root).is_some() {
-        let root_s = root.to_string_lossy();
-        // exit 1 means "not ignored"; an error (not a repository) leaves .gitignore alone
-        let mut c = tokio::process::Command::new("git");
-        let ignored = c.env("PATH", path_env).arg("-C").arg(root_s.as_ref()).args(["check-ignore", "-q", file]).status().await.map(|s| s.code());
-        if let Ok(Some(1)) = ignored {
-            let gi = root.join(".gitignore");
-            let mut g = std::fs::read_to_string(&gi).unwrap_or_default();
-            if !g.is_empty() && !g.ends_with('\n') { g.push('\n'); }
-            g.push_str(&format!("{file}\n"));
-            std::fs::write(&gi, g).map_err(|e| e.to_string())?;
-        }
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::io::Write;
+    // Never leave an unignored temporary copy in the website folder.
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let mut dest = std::fs::OpenOptions::new().create(true).write(true).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW).open(&path).map_err(|e| e.to_string())?;
+    if dest.metadata().map_err(|e| e.to_string())?.nlink() != 1 {
+        return Err("Private settings can’t be saved to a shared file.".into());
     }
+    dest.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    dest.set_len(0).and_then(|_| dest.write_all(text.as_bytes())).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -282,6 +329,14 @@ mod tests {
         let a_s = a.to_str().unwrap();
         assert_eq!(sync(a_s, &env, true).await.state, "current");
         assert_eq!(default_branch(&a).as_deref(), Some("main"));
+        check_preview_branch(a_s, &env).await.unwrap();
+        sh(&a, &["remote", "set-url", "--push", "origin", "another-receiver"]);
+        assert!(check_preview_branch(a_s, &env).await.is_err());
+        sh(&a, &["config", "--unset", "remote.origin.pushurl"]);
+        sh(&bare, &["branch", "supasito-preview", "main"]);
+        sh(&bare, &["symbolic-ref", "HEAD", "refs/heads/supasito-preview"]);
+        assert!(check_preview_branch(a_s, &env).await.is_err());
+        sh(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         assert!(origin_from_config(&a).unwrap().ends_with("remote.git"));
 
         // GitHub moved on, this copy is clean: it fast-forwards and says what changed.
@@ -309,6 +364,24 @@ mod tests {
         sh(&a, &["checkout", "-qb", "local-only"]);
         assert_eq!(sync(a_s, &env, true).await.state, "none");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn private_before_git_and_never_written_when_tracked() {
+        let dir = tmp("tracked");
+        let env = std::env::var("PATH").unwrap();
+        env_save(&dir, ".env.local", &[("TOKEN".into(), "original".into())], &env).await.unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(".gitignore")).unwrap(), ".env.local\n");
+        sh(&dir, &["init", "-q"]);
+        sh(&dir, &["add", "-f", ".env.local"]);
+        assert!(check_env_privacy(&dir, ".env.local", &env).await.is_err());
+        let error = env_save(&dir, ".env.local", &[("TOKEN".into(), "secret".into())], &env).await.unwrap_err();
+        assert!(error.contains("already tracks"));
+        sh(&dir, &["commit", "-qm", "test fixture"]);
+        sh(&dir, &["rm", "--cached", ".env.local"]);
+        assert!(check_env_privacy(&dir, ".env.local", &env).await.is_err());
+        assert_eq!(std::fs::read_to_string(dir.join(".env.local")).unwrap(), "TOKEN=original\n");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

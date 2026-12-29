@@ -203,7 +203,7 @@ a { color: var(--accent); }
 .send svg { width: 15px; height: 15px; }
 .sel-chip { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; height: 26px; padding: 0 8px; border-radius: 6px; background: var(--accent-soft); border: 1px solid var(--accent-line); color: var(--ink); font-size: 12px; white-space: nowrap; overflow: hidden; }
 .sel-chip > svg { flex: none; }
-.sel-chip .tag { font-family: var(--mono); color: var(--accent); font-size: 11.5px; flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
+.sel-chip .tag { font-weight: 550; color: var(--accent); font-size: 11.5px; flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
 .sel-chip .txt { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); }
 .sel-chip .src { font-family: var(--mono); font-size: 11px; color: var(--ink-3); flex: none; max-width: 30%; overflow: hidden; text-overflow: ellipsis; }
 .sel-chip button { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; color: var(--ink-3); }
@@ -234,9 +234,9 @@ a { color: var(--accent); }
 .app.full .session .grip .icon-btn:hover { color: var(--ink); }
 .app.full .session .grip .icon-btn svg { width: 13px; height: 13px; }
 /* Minimised: the panel becomes a 36 px pill at the same spot, with a dot for working (accent) or waiting for approval (amber). */
-.app.full .session.min { width: 36px; height: 36px; max-height: none; border-radius: 18px; }
+.app.full .session.min { width: 90px; height: 36px; max-height: none; border-radius: 18px; }
 .app.full .session.min > :not(.restore) { display: none; }
-.app.full .session.min .restore { position: relative; width: 100%; height: 100%; display: grid; place-items: center; border-radius: 18px; color: var(--ink-2); }
+.app.full .session.min .restore { position: relative; width: 100%; height: 100%; display: flex; justify-content: center; align-items: center; gap: 6px; border-radius: 18px; color: var(--ink-2); }
 .app.full .session.min .restore:hover { color: var(--ink); background: var(--elev-2); }
 .app.full .session.min .restore svg { width: 16px; height: 16px; }
 .app.full .session.min .restore .status-dot { position: absolute; right: 5px; top: 5px; box-shadow: 0 0 0 2px var(--pane); }
@@ -256,7 +256,7 @@ body.panel-drag::after { content: ""; position: fixed; inset: 0; z-index: 15; cu
 .path input:focus { outline: none; }
 .publish { height: 28px; padding: 0 10px 0 12px; border-radius: 7px; background: var(--ink); color: var(--rail); font-weight: 600; display: inline-flex; align-items: center; gap: 8px; }
 .publish:hover { background: white; }
-.publish .n { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent-2); color: var(--on-accent); font-size: 11px; display: grid; place-items: center; }
+.publish .n { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: color-mix(in srgb, var(--rail) 12%, transparent); color: var(--rail); font-size: 11px; display: grid; place-items: center; }
 .stage { flex: 1; min-height: 0; display: flex; justify-content: center; align-items: stretch; padding: 0; position: relative; }
 .stage.device { padding: 16px; align-items: flex-start; }
 .frame { width: 100%; height: 100%; background: white; border: 0; display: block; }
@@ -504,7 +504,28 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line-2)
 
 /* Site memory and review */
 .chip.memory svg { width: 13px; height: 13px; }
-.modal.memory-dialog, .modal.publish-dialog { max-height: 94vh; overflow-y: auto; }
+.modal, dialog.modal.board-modal { max-height: calc(100vh - 48px); overflow-y: auto; overscroll-behavior: contain; }
+.modal > * { flex: none; }
+.modal .foot:last-child { position: sticky; bottom: -18px; margin: 0 -4px -18px; padding: 10px 4px 18px; background: var(--elev); z-index: 1; flex-wrap: wrap; }
+.modal details, .card details { color: var(--ink-2); font-size: 12px; overflow-wrap: anywhere; }
+.modal summary, .card summary { cursor: pointer; }
+.modal details[open] summary { margin-bottom: 8px; }
+.modal details .row2 + .row2 { margin-top: 6px; }
+.welcome { min-height: 0; overflow-y: auto; align-items: safe center; }
+.welcome .actions { flex-wrap: wrap; }
+.site-row { flex-wrap: wrap; gap: 3px; padding-block: 3px; }
+.site-row .t, .site-menu .two { text-align: left; }
+.site-row > svg { width: 12px; height: 12px; color: var(--ink-3); }
+.site-row .site-actions { display: flex; gap: 6px; flex-basis: 100%; justify-content: flex-end; }
+.row:focus-within .x { display: inline-grid; }
+.chip.demo { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.sample-warning { padding: 8px 10px; background: var(--pane); color: var(--warn); border-radius: 6px; }
+.review-note { border-top: 1px solid var(--line); padding-top: 10px; overflow-wrap: anywhere; }
+.review-note small, .note-hint { color: var(--ink-2); }
+.review-note p { margin: 6px 0; }
+.review-note button { margin-right: 6px; }
+.note-hint { flex-basis: 100%; }
+.app.full .composer .hint[role="status"] { display: block; }
 .memory-dialog p, .audit-pop p { color: var(--ink-2); font-size: 12px; margin: 0; }
 .memory-dialog label { display: grid; gap: 5px; }
 .memory-dialog textarea { resize: vertical; }
@@ -518,6 +539,7 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line-2)
 .audit-shade { position: fixed; inset: 0; z-index: 30; cursor: default; -webkit-app-region: no-drag; }
 .audit-pop, .pin-editor { position: absolute; background: var(--elev); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.32); }
 .audit-pop { right: 12px; width: min(348px, 92vw); overflow: auto; padding: 14px; display: grid; gap: 10px; }
+.audit-pop .foot { position: sticky; bottom: -14px; padding: 8px 0; background: var(--elev); }
 .audit-pop .foot, .pin-editor .foot { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
 .review-check { display: flex; gap: 8px; align-items: baseline; font-size: 12.5px; }
 .review-check small { display: block; color: var(--ink-2); font-size: 12px; margin-left: auto; }

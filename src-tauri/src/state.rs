@@ -9,6 +9,8 @@ use crate::{agent, devserver, models::Catalogue, sites::Site};
 #[serde(rename_all = "camelCase", default)]
 pub struct Persisted {
     pub sites: Vec<Site>,
+    /// Reuse the site's identity when its canonical folder is reopened.
+    pub removed_site_ids: std::collections::HashMap<String, String>,
     /// Private review notes belong to the app, never to the folder being published.
     pub annotations: Vec<serde_json::Value>,
     pub claude_path: Option<String>,
@@ -47,6 +49,7 @@ impl Default for Persisted {
     fn default() -> Self {
         Self {
             sites: Vec::new(),
+            removed_site_ids: Default::default(),
             annotations: Vec::new(),
             claude_path: None,
             model: None,
@@ -63,6 +66,24 @@ impl Default for Persisted {
     }
 }
 
+impl Persisted {
+    pub fn remember_site(&mut self, mut site: Site) -> Site {
+        if let Some(existing) = self.sites.iter().find(|s| s.path == site.path) {
+            return existing.clone();
+        }
+        if let Some(id) = self.removed_site_ids.remove(&site.path) { site.id = id; }
+        self.sites.insert(0, site.clone());
+        site
+    }
+
+    pub fn remove_site(&mut self, site_id: &str) {
+        if let Some(index) = self.sites.iter().position(|s| s.id == site_id) {
+            let removed = self.sites.remove(index);
+            self.removed_site_ids.insert(removed.path, removed.id);
+        }
+    }
+}
+
 pub struct AppState {
     pub persisted: Mutex<Persisted>,
     pub file: PathBuf,
@@ -70,6 +91,10 @@ pub struct AppState {
     /// Codex threads, one app-server per site (agent/codex.rs).
     pub codex: agent::codex::Registry,
     pub dev: devserver::Registry,
+    /// Only conversations listed for or started in a site may be resumed there.
+    pub session_sites: Mutex<std::collections::HashMap<String, String>>,
+    /// The latest undoable turn per site, kept only in memory.
+    pub turns: Mutex<std::collections::HashMap<String, crate::undo::Turn>>,
     /// Running publish commands by site id (process-group leader pid), so they can be cancelled.
     pub publishes: tokio::sync::Mutex<std::collections::HashMap<String, u32>>,
     /// PATH as seen by the user's login shell, so spawned tools resolve like in a terminal. Read
@@ -106,6 +131,8 @@ impl AppState {
             agents: agent::claude::Registry::new(dir.join("agent-pids.json")),
             codex: agent::codex::Registry::new(dir.join("codex-pids.json")),
             dev: devserver::Registry::new(dir.join("dev-pids.json")),
+            session_sites: Default::default(),
+            turns: Default::default(),
             publishes: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             path_env: std::sync::RwLock::new(login_shell_path()),
             clone_slot: Default::default(),
@@ -424,6 +451,20 @@ mod tests {
         assert!(!back.updates_enabled);
         assert_eq!(back.update_checked_at, 1_700_000_000_000);
         assert_eq!(back.update_skipped.as_deref(), Some("0.2.0"));
+    }
+
+    #[test]
+    fn reopening_a_folder_recovers_its_review_notes_after_restart() {
+        let mut p: Persisted = serde_json::from_str(r#"{"sites":[{"id":"a","path":"/tmp/a","name":"A"}]}"#).unwrap();
+        p.annotations.push(serde_json::json!({"siteId": "a", "comment": "Review me"}));
+        let mut reopened = p.sites[0].clone();
+        reopened.id = "new".into();
+        p.remove_site("a");
+        assert!(p.sites.is_empty());
+        let mut back: Persisted = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        let site = back.remember_site(reopened);
+        assert_eq!(site.id, back.annotations[0]["siteId"]);
+        assert_eq!(back.annotations, p.annotations);
     }
 
     #[test]

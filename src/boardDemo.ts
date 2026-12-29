@@ -9,7 +9,7 @@ const examples: Example[] = [
     title: "Clarify the shipping cutoff", route: "/shop", files: [],
     why: "Customers want to know when their coffee ships.", action: "Show the noon cutoff at checkout." },
   { id: "readiness", siteId: "site-demo", stage: "todo", agent: "Codex", minutes: 120, cadence: "Every Monday",
-    title: "Check agent-readiness", route: "/", files: [],
+    title: "Check AI visibility", route: "/", files: [],
     why: "Catch crawler restrictions before the weekly product launch.", action: "Check robots.txt and llms.txt." },
   { id: "origin", siteId: "kaszuby", stage: "working", agent: "Codex", minutes: 3,
     title: "Add tasting notes for Rwanda", route: "/shop/rwanda", files: ["app/shop/rwanda/page.tsx"],

@@ -73,9 +73,10 @@ export function RambleCapture({ sites, fallback, close, added }: Props) {
       placeholder="Ramble here, or try “Check broken links every Friday on Kaszuby Roasters”" />
     <div className="ramble-fields">
       <label>Site<select className="text-input" value={siteId} onChange={(e) => setSite(e.target.value)}>
+        <option value="">Choose a website</option>
         {sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
       </select></label>
-      <label>Repeat<select className="text-input" value={cadence} onChange={(e) => setRepeat(e.target.value)}>
+      <label>Preview schedule<select className="text-input" value={cadence} onChange={(e) => setRepeat(e.target.value)}>
         <option value="">Once</option>{cadences.map((c) => <option key={c}>{c}</option>)}
       </select></label>
     </div>
@@ -87,7 +88,7 @@ export function RambleCapture({ sites, fallback, close, added }: Props) {
     <div className="foot">
       <button className="btn ghost" onClick={close}>Cancel</button>
       <button className="btn" disabled={!valid} onClick={() => add(false)}>Add to To do</button>
-      <button className="btn primary" disabled={!valid} onClick={() => add(true)}>Add &amp; start agent</button>
+      <button className="btn primary" disabled={!valid} onClick={() => add(true)}>Add &amp; simulate</button>
     </div>
   </BoardModal>;
 }

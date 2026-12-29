@@ -15,7 +15,7 @@ export function When({ at }: { at: number }) {
 export function Schedule({ card }: { card: Change }) {
   if (!card.cadence) return null;
   return <div className="schedule">
-    <span className="chip"><Reload />{card.cadence}</span>
+    <span className="chip"><Reload />Preview schedule · {card.cadence} · Manual only</span>
     <span>{card.paused ? "Paused" : card.next && "Next " + new Date(card.next).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
     <div className="board-row">
       <button className="btn sm" disabled={card.stage === "working"} onClick={() => dispatch(card.id, { type: "run" })}>Run now</button>

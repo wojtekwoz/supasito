@@ -289,7 +289,7 @@ export function applyCodexMessage(state: SessionState, msg: any): boolean {
       const stopped = status === "interrupted" || (failed && state.interrupting);
       state.interrupting = false;
       const raw = typeof turn.error?.message === "string" ? turn.error.message : "";
-      const text = stopped ? "Stopped" : failed ? friendlyError(raw, "error_during_execution") : "";
+      const text = stopped ? "Stopped" : failed ? friendlyError(raw, "error_during_execution", "Codex") : "";
       const touched = filesTouchedInTurn(items);
       const q = items.findIndex((it) => it.kind === "user" && it.queued);
       if (q >= 0) { items[q] = { ...(items[q] as Extract<Item, { kind: "user" }>), queued: false }; state.busy = true; }

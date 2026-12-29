@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { auditAgentReadiness, auditPrompt, type ReadinessSources } from "./agentReady.ts";
 
 const head = `<head><title>Bakery</title><meta content="Bread" name="description">
@@ -45,4 +46,14 @@ assert.ok(check("metadata", { pages: ['export const metadata: Metadata = { title
 assert.ok(check("metadata", { pages: ['export const metadata = { title: { default: "Tea" }, description: "Green tea", openGraph: { type: "website" } };'] }));
 assert.ok(!check("schema", { pages: [`<!-- ${schema} -->`] }));
 assert.ok(check("schema", { pages: ['<script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(data) }} />'] }));
-console.log("Agent readiness checks passed");
+assert.notEqual(auditAgentReadiness({ ...good, robots: "User-agent: *\nDisallow: /" }).status, "ready");
+assert.ok(check("robots", { robots: null, robotsRoute: 'export default function robots() { return { rules: { userAgent: "*", allow: "/" } } }' }));
+assert.ok(!check("robots", { robots: null, robotsRoute: 'rules: { userAgent: "*", disallow: ["/"] }' }));
+assert.ok(!check("robots", { robots: null, robotsRoute: 'rules: { userAgent: "*", disallow: blockedPaths }' }));
+assert.ok(!check("robots", { robots: "User-agent: *\nDisallow: /", robotsRoute: 'rules: { userAgent: "*", allow: "/" }' }));
+assert.ok(!allowed("User-agent: *\nAllow: /\nDisallow: /"));
+const starter = (file: string) => readFileSync(new URL("../starters/next/app/" + file, import.meta.url), "utf8");
+assert.ok(check("robots", { robots: null, robotsRoute: starter("robots.ts") }));
+assert.ok(check("metadata", { pages: [starter("layout.tsx")] }));
+assert.match(full.checks[0].explanation, /ChatGPT/);
+console.log("AI visibility checks passed");

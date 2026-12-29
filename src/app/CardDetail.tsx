@@ -6,7 +6,7 @@ import { stages, type Change } from "../board";
 import { previewHtml } from "../boardPreview";
 import { publishChecks } from "../publishChecks";
 import { Desktop, External, Phone, Send } from "../ui/Icons";
-import { copyText, cx } from "../util";
+import { cx } from "../util";
 import { BoardModal, Schedule, SiteLabel, When } from "./BoardParts";
 import { dispatch } from "./boardStore";
 import type { BoardItem } from "./DecisionLog";
@@ -65,8 +65,8 @@ function Comparison({ card, site, viewed }: BoardItem & { viewed: (device: Devic
       <div className="tabs">{["Before", "After", "Split"].map((label) =>
         <button key={label} aria-pressed={mode === label} className={cx(mode === label && "on")} onClick={() => setMode(label)}>{label}</button>)}</div>
       <div className="tabs push">
-        {(["desktop", "phone"] as const).map((d) => <button key={d} title={d === "desktop" ? "Desktop" : "Mobile"} aria-pressed={device === d}
-          className={cx(device === d && "on")} onClick={() => { setDevice(d); setMode("After"); }}>{d === "desktop" ? <Desktop /> : <Phone />}</button>)}
+        {(["desktop", "phone"] as const).map((d) => <button key={d} title={d === "desktop" ? "Desktop" : "Mobile"} aria-label={d === "desktop" ? "Desktop" : "Mobile"} aria-pressed={device === d}
+          className={cx(device === d && "on")} onClick={() => { setDevice(d); }}>{d === "desktop" ? <Desktop /> : <Phone />}</button>)}
       </div>
     </div>
     <div className={cx("frames", device)}>
@@ -74,7 +74,7 @@ function Comparison({ card, site, viewed }: BoardItem & { viewed: (device: Devic
         <figure key={label}>
           <figcaption>{label}</figcaption>
           <iframe key={device + mode + card.revision} title={label} sandbox="" srcDoc={previewHtml(card, site, label === "After")}
-            onLoad={() => { if (label === "After" && card.revision && mode !== "Split") viewed(device); }} />
+            onLoad={() => { if (label === "After" && card.revision) viewed(device); }} />
         </figure>)}
     </div>
   </section>;
@@ -89,7 +89,6 @@ export function CardDetail({ card, site, close }: BoardItem & { close: () => voi
   const dev = useStore((s) => s.dev[site.id]);
   const logs = useStore((s) => s.devLogs[site.id]);
   const notes = annotations.filter((a) => a.siteId === site.id);
-  const showToast = useStore((s) => s.showToast);
   const review = card.stage === "review";
   useEffect(() => {
     let active = true;
@@ -117,16 +116,11 @@ export function CardDetail({ card, site, close }: BoardItem & { close: () => voi
   return <div className="detail-scroll">
     <div className="detail-body">
       <div className="board-row detail-nav">
-        <button className="btn ghost" onClick={close}>← Back</button>
+        <button className="btn ghost" onClick={close}>← Back</button><span className="chip demo">Demo preview · Simulated actions</span>
         <button className="btn push" aria-pressed={client} onClick={() => setClient(!client)}>{client ? "Exit client view" : "Client view"}</button>
         {!client && <button className="btn ghost" onClick={() => void useStore.getState().selectSite(site.id)}>Open site <External /></button>}
       </div>
-      {client && <div className="board-row client-note">Preview of a no-login approval link · Local demo
-        <button className="btn sm" onClick={async () => {
-          const copied = await copyText(`https://preview.example.invalid/change/${encodeURIComponent(card.id)}`);
-          showToast(copied ? "Stub link copied. Only this local preview works." : "Couldn’t copy the link.");
-        }}>Copy share link (stub)</button>
-      </div>}
+      {client && <div className="board-row client-note">Example reviewer view · Approvals stay in this demo.</div>}
       <div className="board-row">
         <SiteLabel site={site} />
         {!client && <>
@@ -139,11 +133,11 @@ export function CardDetail({ card, site, close }: BoardItem & { close: () => voi
       {!client && card.tweak && <p className="client-feedback">Client requested a tweak · {card.tweak}</p>}
       {!client && <div className="board-row detail-actions">
         <Schedule card={card} />
-        {card.stage === "todo" && !card.cadence && <button className="btn primary" onClick={() => dispatch(card.id, { type: "start" })}>Start agent</button>}
+        {card.stage === "todo" && !card.cadence && <button className="btn primary" onClick={() => dispatch(card.id, { type: "start" })}>Simulate change</button>}
         {review && <>
           <button className="btn ghost" onClick={fix}>Fix with agent</button>
-          <button className="btn" onClick={() => setModal("approval")}>Send for approval</button>
-          <button className="btn primary" onClick={() => setModal("publish")}>Publish</button>
+          <button className="btn" onClick={() => setModal("approval")}>Copy review summary</button>
+          <button className="btn primary" onClick={() => setModal("publish")}>Simulate publish</button>
         </>}
       </div>}
       <div className="detail-grid">
@@ -158,7 +152,7 @@ export function CardDetail({ card, site, close }: BoardItem & { close: () => voi
       </div>
     </div>
     {modal === "approval" && <ApprovalSummary close={() => setModal(null)}
-      packet={[card.title, card.summary, card.tweak && `Open client request · ${card.tweak}`,
+      packet={["Demo preview · Sample data only", card.title, card.summary, card.tweak && `Open client request · ${card.tweak}`,
         buildApprovalPacket({ siteName: site.name, route: card.route, audit, annotations: notes, changedFiles: card.files })].filter(Boolean).join("\n\n")} />}
     {modal === "publish" && <BoardModal title={`Publish ${site.name}`} close={() => setModal(null)}>
       <Preflight gate={gate} />
@@ -168,7 +162,7 @@ export function CardDetail({ card, site, close }: BoardItem & { close: () => voi
         {gate.warning && <button className="btn" onClick={fix}>Fix with agent</button>}
         <button className="btn primary" onClick={() => {
           dispatch(card.id, { type: "publish", override: gate.warning }); setModal(null);
-        }}>{gate.warning ? "Publish anyway" : "Publish"}</button>
+        }}>Simulate publish</button>
       </div>
     </BoardModal>}
   </div>;

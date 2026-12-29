@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { matchesSearch, stages, type Stage } from "../board";
-import { isTauri } from "../backend";
 import { Check, Plus, Search } from "../ui/Icons";
 import { cx } from "../util";
 import { useStore } from "./store";
@@ -27,7 +26,7 @@ function Tile({ item: { card, site }, open }: { item: BoardItem; open: () => voi
       </span>
     </button>
     {card.cadence ? <Schedule card={card} /> : card.stage === "todo" &&
-      <button className="btn sm" onClick={() => dispatch(card.id, { type: "start" })}>Start agent</button>}
+      <button className="btn sm" onClick={() => dispatch(card.id, { type: "start" })}>Simulate change</button>}
   </article>;
 }
 
@@ -58,14 +57,14 @@ export function Board() {
     {detail ? <CardDetail key={selected} {...detail} close={() => setSelected("")} /> : <>
       <header className="board-header">
         <div className="board-row">
-          <h1>Changes Board</h1>
+          <h1>Changes Board</h1><span className="chip demo">Demo preview</span>
           <div className="tabs">
             <button aria-pressed={!log} className={cx(!log && "on")} onClick={() => setLog(false)}>Board</button>
             <button aria-pressed={log} className={cx(log && "on")} onClick={() => setLog(true)}>Decision log</button>
           </div>
           <button className="btn primary push" disabled={!sites.length} onClick={() => setComposing(true)}><Plus />New change</button>
         </div>
-        {isTauri && <p>Local demo · Agent runs, previews and publishing are simulated. Open a site to edit its files.</p>}
+        <p>Agent runs, schedules and publishing are simulated. Open a site to edit its files.</p>
         <div className="board-tools">
           <div className="site-filters">
             <button aria-pressed={!siteId} onClick={() => setFilter("")}>All sites</button>

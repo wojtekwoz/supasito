@@ -25,6 +25,8 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
+      if (e.key !== "Escape" && document.querySelector(".backdrop")) return;
       // ⌘⇧E toggles the element picker from anywhere.
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "e") {
         const st = useStore.getState();
@@ -58,18 +60,16 @@ export default function App() {
         if (e.defaultPrevented) return;
         const st = useStore.getState();
         if (st.diff.open) { st.closeDiff(); return; }
-        if (st.rules.open && !st.rules.saving) { st.closeRules(); return; }
-        if (st.picking) { st.setPicking(false); return; }
+        if (st.rules.open || st.publish.running || st.env.saving || st.addSite.running) return;
         if (st.publish.open && !st.publish.running) { st.setPublishOpen(false); return; }
         if (st.env.open && !st.env.saving) { void st.openEnv(null); return; }
         if (st.addSite.open && !st.addSite.running) { st.openAddSite(false); return; }
         if (st.removing) { st.askRemoveSite(null); return; }
         if (st.siteMenuOpen) { st.setSiteMenuOpen(false); return; }
         if (st.settingsOpen) { st.setSettingsOpen(false); return; }
+        if (st.picking) { st.setPicking(false); return; }
         if (st.annotating) { st.setAnnotating(false); return; }
         if (st.boardOpen) return;
-        const cur = st.currentSessionId ? st.transcripts[st.currentSessionId] : null;
-        if (cur?.busy && !(e.target instanceof HTMLInputElement)) { void st.interrupt(); return; }
         // Nothing else to dismiss: Escape leaves full-width mode, like the arrows in the panel and ⌘\.
         if (st.previewFull && st.currentSiteId) st.setPreviewFull(false);
       }
@@ -86,7 +86,7 @@ export default function App() {
     const editable = (t: EventTarget | null) => !!(t as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
     const offer = (text: string) => {
       const st = useStore.getState();
-      if (!parseRepoLink(text) || st.addSite.running) return false;
+      if (!parseRepoLink(text) || st.addSite.running || document.querySelector(".backdrop, dialog[open]")) return false;
       st.openAddSite(true, text.trim());
       return true;
     };
@@ -114,7 +114,7 @@ export default function App() {
   }, []);
 
   if (!ready) return <div className="boot">Starting Supasito…</div>;
-  if (fatal) return <div className="boot"><div>Supasito could not start.<br /><span style={{ color: "var(--err)" }}>{fatal}</span></div></div>;
+  if (fatal) return <div className="boot"><div><h2>Supasito couldn’t open your workspace</h2><p>Try opening it again. Your website files are still on your Mac.</p><details><summary>Details</summary>{fatal}</details><button className="btn" onClick={() => location.reload()}>Try again</button></div></div>;
   return (
     <div className={cx("app", board && "on-board", !board && full && "full", picking && "picking", !board && devLogOpen && "devlog", capturing && "capturing")}>
       <ErrorBoundary label="rail"><Rail /></ErrorBoundary>
@@ -128,7 +128,7 @@ export default function App() {
       <DiffDialog />
       <RulesDialog />
       <SettingsDialog />
-      {toast && <div className="toast">{toast}</div>}
+      {toast && <div className="toast" role="status" aria-live="polite">{toast}</div>}
     </div>
   );
 }

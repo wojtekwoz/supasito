@@ -15,15 +15,15 @@ export const UI_GROUPS: { label: string; items: { key: UiKey; label: string }[] 
       { key: "usage", label: "Usage ring next to Send (context, plan, cost)" },
       { key: "composerPick", label: "Element picker button in the message box (⌘⇧E still works)" },
       { key: "hint", label: "Keyboard hint under the message box" },
-      { key: "steps", label: "What Claude did: file reads, edits and commands as rows" },
-      { key: "thinking", label: "Claude's reasoning (the collapsed Thinking row)" },
+      { key: "steps", label: "Show files and commands used by the assistant" },
+      { key: "thinking", label: "Show the Thinking row" },
     ],
   },
   {
     label: "Preview toolbar",
     items: [
       { key: "fullWidth", label: "Full-width preview button (⌘\\ still works)" },
-      { key: "devices", label: "Desktop, tablet and phone widths" },
+      { key: "devices", label: "Desktop, tablet and mobile widths" },
       { key: "previewPick", label: "Pick an element" },
       { key: "reload", label: "Reload" },
       { key: "openBrowser", label: "Open in browser" },

@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
-import { DRAFT, useSession, useSessionsOfCurrentSite, useSite, useStore } from "./store";
+import { confirmAction } from "../backend";
+import { composer, composerKey, DRAFT, useSession, useSessionsOfCurrentSite, useSite, useStore, usesCodex } from "./store";
 import { retryText, type Item, type SessionState } from "../agent/transcript";
 import { EFFORT_HINTS, baseModel, codexDefault, effortsFor, isCodexModel, isEffort, modelShort, supportsFast } from "../models";
 import { Markdown } from "../ui/Markdown";
@@ -27,7 +28,7 @@ export function SessionPane() {
   const shownId = currentSessionId === DRAFT ? draftContinues : currentSessionId;
   const openRules = useStore((s) => s.openRules);
   const memoryActive = useStore((s) => s.memoryActive);
-  const title = shownId ? sessions.find((s) => s.id === shownId)?.title ?? (currentSessionId === DRAFT ? "New session" : "Session") : "New session";
+  const title = shownId ? sessions.find((s) => s.id === shownId)?.title ?? (currentSessionId === DRAFT ? "New conversation" : "Conversation") : "New conversation";
   const full = useStore((s) => s.previewFull);
   const panelPos = useStore((s) => s.panelPos);
   const setPanelPos = useStore((s) => s.setPanelPos);
@@ -68,10 +69,10 @@ export function SessionPane() {
     <section className={cx("pane session", full && panelMin && "min")} ref={pane} style={full && panelPos ? { left: panelPos.left, bottom: panelPos.bottom } : undefined}>
       <div className="titlebar drag" data-tauri-drag-region>
         <span className="title" data-tauri-drag-region>{title}</span>
-        <button className="chip toggle memory" title="Site Memory · CLAUDE.md" onClick={() => void openRules()}>
-          <Book />{memoryActive ? "Memory active" : "Site Memory"}
+        <button className="chip toggle memory" title="Site memory · CLAUDE.md" onClick={() => void openRules()}>
+          <Book />{memoryActive ? "Memory active" : "Add site memory"}
         </button>
-        {session?.busy && <button className="btn sm ghost" onClick={() => void interrupt()} title="Interrupt (Esc)"><Stop /> Stop</button>}
+        {session?.busy && <button className="btn sm ghost" onClick={() => void interrupt()} title="Stop this request"><Stop /> Stop</button>}
       </div>
       {/* In full-width mode the pane floats; this grip along its top edge drags it, a double-click sends it back to the corner. Its
           two buttons minimise the panel to a pill and leave full-width mode. */}
@@ -79,14 +80,14 @@ export function SessionPane() {
         <div className="grip" title="Drag to move · double-click to put it back" onPointerDown={onGrip} onDoubleClick={() => setPanelPos(null)}>
           <i />
           <span className="tools" onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-            <button className="icon-btn" title="Minimise the conversation" onClick={() => setPanelMin(true)}><Minus /></button>
-            <button className="icon-btn" title="Back to the sidebar and conversation (⌘\ or Esc)" onClick={() => setPreviewFull(false)}><Collapse /></button>
+            <button className="icon-btn" title="Minimise the conversation" aria-label="Minimise the conversation" onClick={() => setPanelMin(true)}><Minus /></button>
+            <button className="icon-btn" title="Back to the sidebar and conversation (⌘\ or Esc)" aria-label="Back to the sidebar and conversation (⌘\ or Esc)" onClick={() => setPreviewFull(false)}><Collapse /></button>
           </span>
         </div>
       )}
       {full && panelMin && (
         <button className="restore" title="Show the conversation" onClick={() => setPanelMin(false)}>
-          <Bubble />
+          <Bubble /> Chat
           <span className={cx("status-dot", session?.busy && "busy")} style={session?.items.some((i) => i.kind === "permission" && i.status === "pending") ? { background: "var(--warn)" } : undefined} />
         </button>
       )}
@@ -180,7 +181,7 @@ function Knobs({ session, mode }: { session: SessionState | null; mode?: string 
   // Settings default is a GPT model): the process ignores that model, so the chip says "default" instead.
   // A draft has no backend yet: it will start on Codex when its model (or the Settings default) is a GPT one, or when
   // Claude Code is not usable — the same rule as start_agent and the rail.
-  const codex = session?.loaded ? session.backend === "codex" : isCodexModel(o.model ?? settings.model) || (!claudeUsable(tools) && codexUsable(tools));
+  const codex = useStore(usesCodex);
   const settingsFits = !session?.loaded || !settings.model || isCodexModel(settings.model) === codex;
   const model = session?.model ?? o.model ?? (settingsFits ? settings.model : null) ?? (codex ? null : defaults?.model) ?? null;
   // what the session runs on when no model is chosen, for the effort list and the Fast chip
@@ -225,7 +226,7 @@ function Setup() {
     <div className="welcome">
       <div className="box wide" style={{ textAlign: "left" }}>
         <h2>{signedOut ? `Sign in to ${installed.join(" or ")}` : "Supasito needs Claude Code or Codex"}</h2>
-        <p>Supasito drives the coding agent you already use, with your own subscription: Claude Code (Anthropic) or Codex (OpenAI) — either one is enough. {signedOut ? `${installed.join(" and ")} ${installed.length > 1 ? "are" : "is"} installed but not signed in on this Mac.` : "Neither is on this Mac yet, or on the PATH."} Follow a line below, then check again.</p>
+        <p>Choose one assistant to edit your website. Sign in with your Claude or ChatGPT account, then click Check again.</p>
         <Checklist />
       </div>
     </div>
@@ -245,8 +246,8 @@ function Welcome() {
         <div className={cx("box", (missing || warn) && "wide")}>
           {missing || warn ? (
             <>
-              <h2>Before you start</h2>
-              <p>Supasito builds sites with tools already on your Mac. {missing ? "Get the missing ones, then check again." : "One of them needs a minute of setup, or Publish will stop later."}</p>
+              <h2>Welcome to Supasito</h2>
+              <p>Describe what you want to change, then review it before publishing. Let’s get your Mac ready.</p>
               <Checklist />
             </>
           ) : (
@@ -318,7 +319,7 @@ const Entry = memo(function Entry({ item, sessionId }: { item: Item; sessionId: 
             <div className="thumbs">{item.images.map((im, i) => <img key={i} src={`data:${im.mediaType};base64,${im.data}`} alt="" />)}</div>
           )}
           {item.text}
-          {item.queued && <div className="queued-tag">Queued · sends when Claude finishes</div>}
+          {item.queued && <div className="queued-tag">Queued · sends when your assistant finishes</div>}
           {item.selection && <div><SelectionChip sel={item.selection} /></div>}
           {!item.selection && item.selectionSummary && <div className="sel-chip" style={{ marginTop: 8 }}><Crosshair style={{ width: 12, height: 12 }} /><span className="txt">{item.selectionSummary.split("\n")[1]?.replace(/^- /, "") ?? "element"}</span></div>}
         </div>
@@ -354,12 +355,12 @@ const Entry = memo(function Entry({ item, sessionId }: { item: Item; sessionId: 
 function TurnEnd({ item, sessionId }: { item: Extract<Item, { kind: "result" }>; sessionId: string | null }) {
   const undoTurn = useStore((s) => s.undoTurn);
   const openDiff = useStore((s) => s.openDiff);
-  const committedAt = useStore((s) => s.committedAt);
   const isGit = useStore((s) => (s.currentSiteId ? !!s.git[s.currentSiteId]?.isGit : false));
   const root = useStore((s) => s.sites.find((x) => x.id === s.currentSiteId)?.path ?? "");
   const sessionModel = useStore((s) => (sessionId ? s.transcripts[sessionId]?.model ?? null : null));
   const n = item.files.length;
-  const canUndo = isGit && n > 0 && !item.undone && item.at > committedAt;
+  const turn = useStore((s) => s.currentSiteId ? s.undo[s.currentSiteId] : undefined);
+  const canUndo = turn?.sessionId === sessionId && turn?.resultId === item.id && isGit && n > 0 && !item.undone;
   // the model is named when it differs from the session's, or when several ran (subagents); "fast" when the request ran in fast mode
   const modelBit = item.models.length > 1 ? item.models.map(modelShort).join(" + ") : item.models[0] && (!sessionModel || baseModel(item.models[0]) !== baseModel(sessionModel)) ? modelShort(item.models[0]) : null;
   const label = item.isError
@@ -370,7 +371,10 @@ function TurnEnd({ item, sessionId }: { item: Extract<Item, { kind: "result" }>;
       <span>{label}</span>
       {n > 0 && !item.isError && <button className="link-btn" onClick={() => void openDiff(item.files)} title="Show what changed">· {n} file{n === 1 ? "" : "s"} changed</button>}
       {canUndo && sessionId && (
-        <button className="link-btn" onClick={() => { if (confirm(`Put ${n === 1 ? "this file" : `these ${n} files`} back the way ${n === 1 ? "it" : "they"} ${n === 1 ? "was" : "were"} before this turn?\n\n${item.files.map((f) => relPath(f, root)).join("\n")}`)) void undoTurn(sessionId, item.id); }}>Undo</button>
+        <button className="link-btn" onClick={async () => {
+          const files = item.files.map((f) => (item.created.includes(f) ? "Remove " : "Restore ") + relPath(f, root));
+          if (await confirmAction("Undo this change?", "These files will return to their state before the request. This includes any edits made to them during the request.\n\n" + files.join("\n"), "Undo change")) void undoTurn(sessionId, item.id);
+        }}>Undo</button>
       )}
       {item.undone && <span>· undone</span>}
     </div>
@@ -432,33 +436,31 @@ function StepDetail({ item, root }: { item: Extract<Item, { kind: "tool" }>; roo
   );
 }
 
-const plainClass = (classes: string[]) => classes.find((c) => /^[a-zA-Z][\w-]{1,17}$/.test(c));
-
 export function SelectionChip({ sel, onClear }: { sel: Selection; onClear?: () => void }) {
-  const cls = sel.id ? "" : plainClass(sel.classes) ?? "";
-  const label = sel.tag + (sel.id ? "#" + sel.id : "") + (cls ? "." + cls : "");
-  const src = sel.source?.file ? sel.source.file.split("/").slice(-2).join("/") + (sel.source.loc ? ":" + sel.source.loc.split(":")[0] : "") : sel.react?.components?.[0];
+  const labels: Record<string, string> = { a: "Link", p: "Paragraph", img: "Image", button: "Button", nav: "Navigation", section: "Section", input: "Field", li: "List item" };
+  const tag = sel.tag.toLowerCase();
+  const label = /^h[1-6]$/.test(tag) ? "Heading" : labels[tag] ?? "Element";
   return (
     <span className="sel-chip" title={sel.selector}>
       <Crosshair style={{ width: 12, height: 12, color: "var(--accent)" }} />
-      <span className="tag">{label}</span>
+      <span className="tag">{label}{sel.text && ":"}</span>
       {sel.text && <span className="txt">{sel.text}</span>}
-      {src && <span className="src">{src}</span>}
-      {onClear && <button onClick={onClear} title="Remove"><X /></button>}
+      {onClear && <button onClick={onClear} title="Remove" aria-label="Remove"><X /></button>}
     </span>
   );
 }
 
 function Composer() {
-  const [text, setText] = useState("");
+  const { text, sending, attachments, selection } = useStore(composer);
+  const setText = useStore((s) => s.setDraftText);
+  const scope = useStore(composerKey);
+  const loading = !scope;
   const [dragging, setDragging] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   const send = useStore((s) => s.send);
   const interrupt = useStore((s) => s.interrupt);
   const session = useSession();
-  const selection = useStore((s) => s.selection);
   const setSelection = useStore((s) => s.setSelection);
-  const attachments = useStore((s) => s.attachments);
   const addAttachments = useStore((s) => s.addAttachments);
   const removeAttachment = useStore((s) => s.removeAttachment);
   const picking = useStore((s) => s.picking);
@@ -470,11 +472,12 @@ function Composer() {
   const showHint = useShown("hint");
   const busy = !!session?.busy;
   const canPick = dev?.status === "ready";
-  const canSend = (text.trim().length > 0 || attachments.length > 0) && claudeOk;
+  const canSend = !loading && !sending && (text.trim().length > 0 || attachments.length > 0) && claudeOk;
   const [cmdIndex, setCmdIndex] = useState(0);
+  const [dismissed, setDismissed] = useState("");
   const slashMatch = /^\/([\w:-]*)$/.exec(text);
   const commands = session?.commands ?? [];
-  const suggestions = slashMatch ? commands.filter((c) => c.toLowerCase().startsWith(slashMatch[1].toLowerCase())).slice(0, 8) : [];
+  const suggestions = slashMatch && dismissed !== text ? commands.filter((c) => c.toLowerCase().startsWith(slashMatch[1].toLowerCase())).slice(0, 8) : [];
   const pickCommand = (c: string) => { setText(`/${c} `); setCmdIndex(0); ref.current?.focus(); };
 
   useEffect(() => {
@@ -492,8 +495,7 @@ function Composer() {
 
   const submit = () => {
     if (!canSend) return;
-    void send(text.trim() || (attachments.length ? "Here is an image." : ""));
-    setText("");
+    void send(text.trim() || (attachments.length ? "Here is an image." : ""), undefined, scope);
   };
 
   const onFiles = (list: FileList | File[] | null | undefined) => {
@@ -515,7 +517,7 @@ function Composer() {
             {attachments.map((a) => (
               <span key={a.id} className="thumb" title={`${a.name} · ${Math.round(a.size / 1024)} KB`}>
                 <img src={`data:${a.mediaType};base64,${a.data}`} alt="" />
-                <button onClick={() => removeAttachment(a.id)} title="Remove"><X /></button>
+                <button onClick={() => removeAttachment(a.id)} title="Remove" aria-label="Remove"><X /></button>
               </span>
             ))}
           </div>
@@ -523,15 +525,18 @@ function Composer() {
         <textarea
           ref={ref}
           value={text}
-          placeholder={attachments.length ? "What should Claude do with this image?" : selection ? "What should change about this element?" : "Tell Supasito what to change…"}
-          onChange={(e) => setText(e.target.value)}
+          disabled={loading}
+          aria-label="Message your assistant"
+          placeholder={attachments.length ? "What should your assistant do with this image?" : selection ? "What should change about this element?" : "Tell Supasito what to change…"}
+          onChange={(e) => { setDismissed(""); setText(e.target.value); }}
           onPaste={(e) => { const files = Array.from(e.clipboardData.files); if (files.length) { e.preventDefault(); onFiles(files); } }}
           onKeyDown={(e) => {
+            if (sending && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); useStore.getState().showToast("Still sending. Your edits will stay here."); return; }
             if (suggestions.length > 0) {
               if (e.key === "ArrowDown") { e.preventDefault(); setCmdIndex((i) => (i + 1) % suggestions.length); return; }
               if (e.key === "ArrowUp") { e.preventDefault(); setCmdIndex((i) => (i - 1 + suggestions.length) % suggestions.length); return; }
               if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) { e.preventDefault(); pickCommand(suggestions[Math.min(cmdIndex, suggestions.length - 1)]); return; }
-              if (e.key === "Escape") { e.preventDefault(); setText(""); return; }
+              if (e.key === "Escape") { e.preventDefault(); setDismissed(text); return; }
             }
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
           }}
@@ -546,13 +551,14 @@ function Composer() {
           </div>
         )}
         <div className="bar">
-          {showPick && <button className={cx("icon-btn", picking && "on")} disabled={!canPick} title={canPick ? "Pick an element in the preview (⌘⇧E)" : "Preview must be running to pick"} onClick={() => setPicking(!picking)}><Crosshair /></button>}
+          {showPick && <button className={cx("icon-btn", picking && "on")} disabled={!canPick} title={canPick ? "Pick an element in the preview (⌘⇧E)" : "Preview must be running to pick"} aria-label={canPick ? "Pick an element in the preview (⌘⇧E)" : "Preview must be running to pick"} onClick={() => setPicking(!picking)}><Crosshair /></button>}
           {/* A hidden hint still speaks up while something transient is going on: a drop or a pick in progress. */}
-          {(showHint || dragging || picking) && <span className="hint">{dragging ? "Drop the image to attach it" : picking ? "Click an element in the preview · Esc to cancel" : busy ? "Claude is working · Enter queues your message · Esc to stop" : "Enter to send · Shift+Enter for a new line · paste or drop an image"}</span>}
+          {sending && <span role="status" className="hint">Sending…</span>}
+          {!sending && (showHint || dragging || picking) && <span className="hint">{dragging ? "Drop the image to attach it" : picking ? "Click an element in the preview · Esc to cancel" : busy ? "Enter queues your next message" : "Enter to send · Shift+Enter for a new line · paste or drop an image"}</span>}
           <span className="sp" />
           {showUsage && <UsageButton />}
-          {busy && <button className="send stop" title="Stop" onClick={() => void interrupt()}><Stop /></button>}
-          <button className="send" title={busy ? "Queue" : "Send"} disabled={!canSend} onClick={submit}><Send /></button>
+          {busy && <button className="send stop" title="Stop" aria-label="Stop" onClick={() => void interrupt()}><Stop /></button>}
+          <button className="send" title={busy ? "Queue" : "Send"} aria-label={busy ? "Queue" : "Send"} disabled={!canSend} onClick={submit}><Send /></button>
         </div>
       </div>
     </div>

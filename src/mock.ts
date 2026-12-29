@@ -21,6 +21,7 @@ const query = new URLSearchParams(location.search);
 // `?sites=none` starts with no site, `?sites=two` with a second one, for checking site switching; `?sites=many` with
 // fourteen (three starred) for the switcher.
 const MANY = ["Northwind", "Acme Docs", "Blue Harbor", "Juniper", "Kestrel", "Lumen", "Marrow", "Oakline", "Pebble", "Quill", "Rivet", "Sable", "Tundra"];
+const removed = new Map<string, Site>();
 const mockSites: Site[] = query.get("sites") === "none" ? [] : query.get("sites") === "two"
   ? [site, { ...site, id: "site-2", path: "/Users/you/Sites/second", name: "Second", lastSessionId: null }]
   : query.get("sites") === "many"
@@ -348,7 +349,7 @@ export function mockBackend(): Backend {
         await wait(500);
       }
       const sub = repo.treePath?.split("/").slice(1).join("/") ?? "";
-      const s: Site = { ...site, id: "site-" + Math.random().toString(36).slice(2), path: `${parent}/${repo.repo}${fresh ? "-2" : ""}${sub ? "/" + sub : ""}`, name: sub ? sub.split("/").pop()! : repo.repo, lastSessionId: null, favorite: false, needsInstall: cloneSim === "install", clonedFrom: repo.cloneUrl, defaultBranch: "main", publish: "git push origin HEAD:main", preview: "git push --force origin HEAD:supasito-preview", envMissing: [], ...(cloneSim === "hooks" ? { claudeTrust: "ask" as const, claudeExtras: { commands: 1, mcpServers: 0 } } : {}) };
+      const s: Site = { ...site, id: "site-" + Math.random().toString(36).slice(2), path: `${parent}/${repo.repo}${fresh ? "-2" : ""}${sub ? "/" + sub : ""}`, name: sub ? sub.split("/").pop()! : repo.repo, lastSessionId: null, favorite: false, needsInstall: cloneSim === "install", clonedFrom: repo.cloneUrl, defaultBranch: "main", publish: "git push origin HEAD:main", preview: "git push origin HEAD:supasito-preview", envMissing: [], ...(cloneSim === "hooks" ? { claudeTrust: "ask" as const, claudeExtras: { commands: 1, mcpServers: 0 } } : {}) };
       mockSites.push(s);
       return { ...s };
     },
@@ -395,16 +396,16 @@ export function mockBackend(): Backend {
       return "you";
     },
     githubSignInCancel: async () => { mockSignInCancelled = true; },
-    siteAdd: async (path) => { const s = { ...site, id: "site-" + Math.random().toString(36).slice(2), path, name: path.split("/").pop() || "site", lastSessionId: null }; mockSites.push(s); return s; },
-    siteRemove: async () => {},
+    siteAdd: async (path) => { const s = removed.get(path) ?? { ...site, id: "site-" + Math.random().toString(36).slice(2), path, name: path.split("/").pop() || "site", lastSessionId: null }; mockSites.push(s); return s; },
+    siteRemove: async (id) => { const s = siteOf(id); removed.set(s.path, s); mockSites.splice(mockSites.indexOf(s), 1); },
     siteRefresh: async (siteId) => {
       const s = siteOf(siteId);
       if (devNone && s === mockSites[0] && !s.dev && mockTurns > 0) Object.assign(s, { dev: "node_modules/.bin/vite --port {port}", framework: "vite", packageManager: "npm" });
       return { ...s };
     },
     siteInstall: async (siteId) => siteOf(siteId),
-    siteGitStatus: async (siteId) => ({ isGit: true, changed: mockFiles(siteId).length, files: mockFiles(siteId), branch: "main", remote: "git@github.com:you/clarityops.git" }),
-    siteGitCommit: async (siteId, message) => { await wait(400); console.debug("[commit]", message); sessionStorage.setItem("changes:" + siteId, "[]"); return { isGit: true, changed: 0, files: [], branch: "main", remote: "git@github.com:you/clarityops.git" }; },
+    siteGitStatus: async (siteId) => ({ revision: JSON.stringify(mockFiles(siteId)), isGit: true, changed: mockFiles(siteId).length, files: mockFiles(siteId), branch: "main", remote: "git@github.com:you/clarityops.git" }),
+    siteGitCommit: async (siteId, message) => { await wait(400); console.debug("[commit]", message); sessionStorage.setItem("changes:" + siteId, "[]"); return { revision: "[]", isGit: true, changed: 0, files: [], branch: "main", remote: "git@github.com:you/clarityops.git" }; },
     siteGitPush: async () => { await wait(600); return "To github.com:you/clarityops.git\n   1a2b3c4..5d6e7f8  main -> main"; },
     siteGitDiff: async (_siteId, files) => files.map((f) => `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -12,7 +12,7 @@ export function Hero() {\n       <p className="text-[11px] font-semibold uppercase">Decision intelligence</p>\n-      <h1 className="mx-auto mt-4 max-w-3xl font-display text-6xl">Decisions, made durable</h1>\n+      <h1 className="mx-auto mt-4 max-w-3xl font-display text-6xl">Decisions, made durable, together</h1>\n       <p className="mx-auto mt-6 max-w-xl text-lg">ClarityOps gives leadership teams one durable operating record.</p>`).join("\n"),
     setBadge: async (count) => { console.debug("[badge]", count); },
@@ -426,7 +427,8 @@ export function mockBackend(): Backend {
     agentApplySettings: async (_sessionId, settings) => { console.debug("[apply_flag_settings]", settings); if (typeof settings.fastMode === "boolean") mockFast = settings.fastMode; return "req-settings"; },
     requestAttention: async () => { console.debug("[attention]"); },
     siteGitInit: async () => {},
-    siteUndoFiles: async (_siteId, files, created) => ({ restored: files.filter((f) => !created.includes(f)).map((f) => f.replace(site.path + "/", "")), deleted: created.map((f) => f.replace(site.path + "/", "")), skipped: [] }),
+    siteFinishTurn: async () => {},
+    siteUndoFiles: async (siteId) => ({ restored: mockFiles(siteId), deleted: [], skipped: [] }),
     previewEvent: async (kind, detail) => { console.debug("[preview]", kind, detail); },
     siteSetLastSession: async () => {},
     siteFavorite: async (siteId, on) => { const s = siteOf(siteId); s.favorite = on; return { ...s }; },
@@ -499,8 +501,9 @@ export function mockBackend(): Backend {
       mockFast = overrides?.fastMode ?? !!mockSettings.fastMode;
       return id;
     },
-    agentSend: async (sessionId, text, _selection, _images, review) => {
-      if (review) void fakeReview(sessionId, review);
+    agentSend: async (owner, _token, sessionId, text, _selection, _images, review) => {
+      if (running.get(sessionId) !== owner) throw Error("Wrong website");
+      if (review && Object.keys(review).length) void fakeReview(sessionId, review);
       else void (isCodexId(sessionId) ? fakeCodexTurn(sessionId, text) : fakeTurn(sessionId, text));
     },
     siteSetPublish: async (siteId, command, key) => ({ ...siteOf(siteId), [key]: command || null }),

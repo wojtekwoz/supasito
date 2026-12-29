@@ -121,7 +121,13 @@ const RESULT_ERRORS: Record<string, string> = {
 };
 
 /** The CLI's own error texts, reworded for someone who is not at a terminal. */
-export function friendlyError(raw: string, subtype: string): string {
+export function friendlyError(raw: string, subtype: string, provider: "Claude" | "Codex" = "Claude"): string {
+  if (provider === "Codex") {
+    if (/authenticat|not logged in|please run \/login|invalid api key|401|unauthorized|sign in|token expired/i.test(raw)) return "Codex isn’t signed in. Run codex login in Terminal, then send your message again.";
+    if (/limit|429/i.test(raw)) return "Your Codex usage limit has been reached. Try again after it resets.";
+    if (/network|connect|fetch failed|timed out/i.test(raw)) return "Codex couldn’t connect. Check your internet connection and try again.";
+    return raw || "Codex couldn’t finish the request. Try again.";
+  }
   if (/not logged in|authentication_failed|please run \/login/i.test(raw)) return "Claude Code isn't signed in on this Mac. In Terminal, run `claude auth login`, then send your message again.";
   if (/invalid api key|authentication/i.test(raw)) return `Claude Code could not authenticate: ${raw}. Run \`claude auth login\` in Terminal, then try again.`;
   // recorded (2.1.257, API unreachable): "API Error: Connection refused — a firewall or proxy may be blocking it (ConnectionRefused)"

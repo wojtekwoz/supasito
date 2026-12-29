@@ -21,7 +21,7 @@ assert.deepEqual(parseRamble("check agent-readiness every MONDAY on northstar st
   siteId: studio.id, title: "Check agent-readiness", details: ["Check agent-readiness"], cadence: "Every Monday",
 });
 assert.equal(parseRamble("check agent-readiness every Monday", sites, coffee.id).siteId, coffee.id);
-assert.equal(parseRamble("Check the footer", sites).siteId, clarity.id);
+assert.equal(parseRamble("Check the footer", sites).siteId, "");
 assert.equal(parseRamble("please review ClarityOpsPlus", sites, studio.id).siteId, studio.id);
 assert.equal(parseRamble("on northstar studio please check links", [{ name: "Northstar", id: "short" }, studio]).siteId, studio.id);
 assert.equal(parseRamble("for A+B, fix nav", [...sites, { name: "A+B", id: "ab" }]).siteId, "ab");
@@ -105,7 +105,7 @@ assert.equal(tweak.cards[0].approved, false);
 assert.equal(restoreBoard(JSON.stringify(tweak), empty).cards[0].tweak, "Increase padding");
 assert.equal(tweak.cards[0].messages.at(-1)?.author, "Client");
 const preflight = publishChecks({ dev: null, logs: [], viewed: {}, notes: [], clientNote: tweak.cards[0].tweak, audit: null, route: "/pricing" });
-assert.equal(preflight.rows[2].detail, "1 pending");
+assert.equal(preflight.rows.find((row) => row.label === "Review notes")?.detail, "1 pending");
 assert.match(preflight.prompt, /Increase padding/);
 const fixing = transition(tweak, "new", { type: "fix" }, end);
 assert.equal(fixing.cards[0].stage, "working");

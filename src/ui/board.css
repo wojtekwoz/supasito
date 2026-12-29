@@ -89,10 +89,10 @@
 .change-thread input { min-width: 0; }
 .change-thread .btn { height: 31px; padding: 0 8px; }
 .client-review textarea, .board-modal textarea { resize: vertical; }
-dialog.board-modal { color: var(--ink); padding: 0; max-height: 90vh; }
+dialog.board-modal { color: var(--ink); padding: 0; max-height: calc(100vh - 48px); }
 dialog.board-modal:not([open]) { display: none; }
 .board-modal::backdrop { background: #0008; }
-.board-modal > div { padding: 20px; display: grid; gap: 14px; overflow: auto; }
+.board-modal > div { padding: 20px; display: grid; gap: 14px; overflow: visible; }
 .board-modal label { display: grid; gap: 5px; }
 .board-modal .board-row { justify-content: space-between; }
 .ramble-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

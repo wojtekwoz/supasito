@@ -2,7 +2,7 @@ export const memoryFields = [
   ["Business & Offer", "What do you sell, to whom, and at what price?"],
   ["Brand Voice & Tone", "Plain, warm, no jargon."],
   ["Design & Layout Guardrails", "Keep our typefaces, colors and navigation intact."],
-  ["Agent-Ready Rules", "Keep llms.txt and JSON-LD in sync when pricing or services change."],
+  ["Agent-Ready Rules", "Keep business details up to date when pricing or services change."],
 ] as const;
 
 // Edit only the named sections. Leave preambles, unrelated rules and fenced examples alone.

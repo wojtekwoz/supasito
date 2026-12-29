@@ -10,6 +10,13 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 const fixture = () => readFileSync(new URL("./fixtures/codex-0.149.0-write-turn.jsonl", import.meta.url), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 const session = () => { const s = emptySession(); applyCodexMessage(s, { method: "supasito/session", params: { model: "gpt-5.6-luna", mode: "acceptEdits" } }); return s; };
 
+{
+  const state = session();
+  applyCodexMessage(state, { method: "turn/completed", params: { turn: { status: "failed", error: { message: "Not logged in" } } } });
+  const result = state.items.find((i) => i.kind === "result");
+  check("Codex sign-in recovery", result?.kind === "result" && result.text.includes("codex login") && !result.text.includes("claude auth"), result);
+}
+
 // 1. The recorded turn: one command, one new file, both approved, one final sentence.
 {
   const s = session();

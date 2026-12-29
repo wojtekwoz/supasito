@@ -1,4 +1,4 @@
-import { auditPrompt, type Audit } from "./agentReady.ts";
+import { type Audit } from "./agentReady.ts";
 import { formatAnnotationsForAgent, type Annotation } from "./annotations.ts";
 import type { DevInfo } from "./types";
 
@@ -24,20 +24,20 @@ export function publishChecks({ dev, logs, viewed, notes, clientNote, audit, rou
   const pending = notes.filter((a) => a.status === "pending");
   const openNotes = pending.length + (clientNote ? 1 : 0);
   const rows = [
-    { label: "Preview & Build", tone: healthy ? "ok" : "err", detail: failed ? "Build error" : healthy ? "Preview running" : "Preview unavailable" },
-    { label: "Mobile & Desktop", tone: both ? "ok" : "warn", detail: both ? "Both viewed" : !healthy ? "Not checked" : viewed.desktop ? "Check mobile" : viewed.phone ? "Check desktop" : "Check both views" },
-    { label: "Open Review Notes", tone: openNotes ? "warn" : "ok", detail: openNotes ? `${openNotes} pending` : "None open" },
-    { label: "Agent Readiness", tone: audit?.status === "ready" ? "ok" : audit?.status === "not-ready" ? "err" : "warn", detail: audit ? audit.score + "/100" : "Not checked" },
+    { label: "Local preview", tone: healthy ? "ok" : "err", detail: failed ? "Preview error" : healthy ? "Preview running" : "Preview unavailable" },
+    { label: "Production build", tone: "unknown", detail: "Not checked locally" },
+    { label: "Mobile and desktop", tone: both ? "ok" : "warn", detail: both ? "Both viewed" : !healthy ? "Not checked" : viewed.desktop ? "Check mobile" : viewed.phone ? "Check desktop" : "Check both views" },
+    { label: "Review notes", tone: openNotes ? "warn" : "ok", detail: openNotes ? `${openNotes} pending` : "None open" },
+    { label: "AI visibility · optional", tone: audit?.status === "ready" ? "ok" : audit?.status === "not-ready" ? "err" : "warn", detail: audit ? audit.score + "/100" : "Not checked" },
   ];
-  const readiness = audit?.status !== "ready";
+
   const prompt = [
     "Prepare this site for review. Do not commit, push or publish.",
     !healthy && "Diagnose and fix the local preview or build failure. Check the project's build script and verify the fix.",
     !both && `Check ${route} at phone and desktop widths and fix any clipping or overflow.`,
     formatAnnotationsForAgent(pending),
     clientNote && `Client feedback on ${route} · ${clientNote}`,
-    readiness && (audit ? auditPrompt(audit) : "Check the site's crawler access, metadata and HTML content."),
     "Tell me what changed and what I still need to check in the preview.",
   ].filter(Boolean).join("\n\n");
-  return { rows, warning: rows.some((row) => row.tone !== "ok"), prompt, review: { readiness, checkViews: !both, noteIds: pending.map((a) => a.id) } };
+  return { rows, warning: rows.some((row) => row.tone === "err" || row.tone === "warn"), repairable: !healthy || !both || openNotes > 0, prompt, review: { readiness: false, checkViews: !both, noteIds: pending.map((a) => a.id) } };
 }

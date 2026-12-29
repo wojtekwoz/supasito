@@ -2,7 +2,7 @@
 // Claude plan is used (rate-limit windows). The ring lives in the composer bar; the popover and
 // Settings show the details in plain words.
 import { useEffect, useRef, useState } from "react";
-import { useSession, useStore } from "./store";
+import { useSession, useStore, usesCodex } from "./store";
 import { fmtTokens, type PlanWindow, type SessionState } from "../agent/transcript";
 import { ago, cx } from "../util";
 
@@ -38,8 +38,8 @@ function Meter({ pct }: { pct: number }) {
 }
 
 /** One line per plan window, with its reset time. Used in the popover and in Settings. */
-export function PlanRows({ windows, at }: { windows: PlanWindow[]; at: number | null }) {
-  if (windows.length === 0) return <p className="plan-empty">Claude Code reports plan usage while it works; nothing has come in since Supasito started.</p>;
+export function PlanRows({ windows, at, provider }: { provider?: string; windows: PlanWindow[]; at: number | null }) {
+  if (windows.length === 0) return <p className="plan-empty">Usage appears here when your assistant reports it.</p>;
   return (
     <div className="plan-rows">
       {windows.map((w) => (
@@ -50,7 +50,7 @@ export function PlanRows({ windows, at }: { windows: PlanWindow[]; at: number | 
           <Meter pct={w.utilization} />
         </div>
       ))}
-      {at != null && <p className="when">Reported by Claude Code {ago(at)}.</p>}
+      {at != null && <p className="when">Reported by {provider ?? "your assistant"} {ago(at)}.</p>}
     </div>
   );
 }
@@ -73,7 +73,8 @@ export function UsageButton() {
   }, [open]);
   const ctx = session?.context ?? null;
   const own = !!session?.plan.length;
-  const windows = own ? session!.plan : planUsage?.windows ?? [];
+  const provider = useStore(usesCodex) ? "Codex" : "Claude";
+  const windows = own ? session!.plan : planUsage?.provider === provider ? planUsage.windows : [];
   if (!ctx && windows.length === 0) return null;
   const pct = ctx ? ctx.used / ctx.window : 0;
   const plan = windows.reduce<PlanWindow | null>((best, w) => (!best || w.utilization > best.utilization ? w : best), null);
@@ -81,17 +82,17 @@ export function UsageButton() {
   const title = [ctx ? `This conversation is ${Math.round(pct * 100)}% full` : null, plan ? `${windowLabel(plan.name)} ${Math.round(planPct * 100)}% used${plan.resetsAt ? `, ${fmtReset(plan.resetsAt)}` : ""}` : null, "click for details"].filter(Boolean).join(" · ");
   return (
     <div className="usage" ref={ref}>
-      <button className={cx("usage-btn", tone(Math.max(pct, planPct)), open && "on")} title={title} aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button className={cx("usage-btn", tone(Math.max(pct, planPct)), open && "on")} title={title} aria-label={title} aria-expanded={open} onClick={() => setOpen(!open)}>
         <Ring pct={pct} />
         {pct >= 0.5 && <span>{Math.round(pct * 100)}%</span>}
         {planPct >= 0.75 && <span>plan {Math.round(planPct * 100)}%</span>}
       </button>
-      {open && <UsagePopover ctx={ctx} windows={windows} at={own ? null : planUsage?.at ?? null} cost={session?.cost ?? null} resumed={!!session?.resumed} />}
+      {open && <UsagePopover provider={provider} ctx={ctx} windows={windows} at={own ? null : planUsage?.at ?? null} cost={session?.cost ?? null} resumed={!!session?.resumed} />}
     </div>
   );
 }
 
-function UsagePopover({ ctx, windows, at, cost, resumed }: { ctx: SessionState["context"]; windows: PlanWindow[]; at: number | null; cost: SessionState["cost"] | null; resumed: boolean }) {
+function UsagePopover({ provider, ctx, windows, at, cost, resumed }: { provider: string; ctx: SessionState["context"]; windows: PlanWindow[]; at: number | null; cost: SessionState["cost"] | null; resumed: boolean }) {
   const pct = ctx ? ctx.used / ctx.window : 0;
   return (
     <div className="usage-pop" role="dialog" aria-label="Usage">
@@ -99,17 +100,17 @@ function UsagePopover({ ctx, windows, at, cost, resumed }: { ctx: SessionState["
         <h4>This conversation</h4>
         {ctx ? (
           <>
-            <div className="row"><span className={cx("big", tone(pct))}>{Math.round(pct * 100)}% of Claude's working memory</span><span className="dim">{fmtTokens(ctx.used)} of {fmtTokens(ctx.window)} tokens</span></div>
+            <div className="row"><span className={cx("big", tone(pct))}>{Math.round(pct * 100)}% of {provider}’s working memory</span><span className="dim">{fmtTokens(ctx.used)} of {fmtTokens(ctx.window)} tokens</span></div>
             <Meter pct={pct} />
             <p>{pct >= 0.8
-              ? "Nearly full. Claude Code will soon summarise older messages to make room, which can lose detail. For the next unrelated change, start a new session (⌘N)."
-              : "Fills as the conversation grows and everything Claude reads. When it is full, Claude Code summarises older messages by itself; a new session (⌘N) starts empty."}</p>
+              ? "Nearly full. Your assistant may summarise older messages to make room, which can lose detail. For the next unrelated change, start a new session (⌘N)."
+              : "Messages and files use this space. Start a new conversation (⌘N) for a fresh start."}</p>
           </>
-        ) : <p>Known after Claude's first reply in this session.</p>}
+        ) : <p>Available after {provider} replies.</p>}
       </section>
       <section>
-        <h4>Your Claude plan</h4>
-        <PlanRows windows={windows} at={at} />
+        <h4>Your {provider} plan</h4>
+        <PlanRows provider={provider} windows={windows} at={at} />
       </section>
       {cost && cost.session > 0 && (
         <section>

@@ -11,6 +11,7 @@ mod smoke;
 mod state;
 mod toolchain;
 mod updates;
+mod undo;
 
 use serde_json::{json, Value};
 use state::AppState;
@@ -118,26 +119,16 @@ async fn site_pick_folder(app: AppHandle, title: Option<String>) -> Result<Optio
 
 #[tauri::command]
 fn site_add(state: State<'_, AppState>, path: String) -> Result<sites::Site, String> {
-    let site = sites::Site::from_path(&path)?;
-    sites::mark_trusted(&site.path);
-    {
-        let mut p = state.persisted.lock().unwrap();
-        if let Some(existing) = p.sites.iter().find(|s| s.path == site.path) {
-            return Ok(existing.clone());
-        }
-        p.sites.insert(0, site.clone());
-    }
+    let mut site = sites::Site::from_path(&path)?;
+    if site.claude_extras.is_some() { site.claude_trust = Some("ask".into()); } else { sites::mark_trusted(&site.path); }
+    let site = state.persisted.lock().unwrap().remember_site(site);
     state.save()?;
     Ok(site)
 }
 
 #[tauri::command]
 fn site_remove(state: State<'_, AppState>, site_id: String) -> Result<(), String> {
-    {
-        let mut p = state.persisted.lock().unwrap();
-        p.sites.retain(|s| s.id != site_id);
-        p.annotations.retain(|a| a["siteId"] != site_id);
-    }
+    state.persisted.lock().unwrap().remove_site(&site_id);
     state.save()
 }
 
@@ -172,17 +163,20 @@ async fn site_git_status(state: State<'_, AppState>, site_id: String) -> Result<
     tauri::async_runtime::spawn_blocking(move || sites::git_status(&site.path, &env)).await.map_err(|e| e.to_string())?
 }
 
-/// Shared by the `site_undo_files` command (the Undo button) and the debug smoke test.
-pub(crate) async fn undo_files(app: &AppHandle, site_id: &str, files: Vec<String>, created: Vec<String>) -> Result<sites::RestoreReport, String> {
-    let state = app.state::<AppState>();
-    let site = state.site(site_id)?;
-    let env = state.path();
-    tauri::async_runtime::spawn_blocking(move || sites::git_restore(&site.path, &files, &created, &env)).await.map_err(|e| e.to_string())?
+#[tauri::command]
+fn site_finish_turn(state: State<'_, AppState>, site_id: String, token: String, files: Vec<String>, created: Vec<String>) -> Result<(), String> {
+    let mut turns = state.turns.lock().unwrap();
+    let turn = turns.get_mut(&site_id).filter(|t| t.token == token).ok_or("No matching snapshot")?;
+    turn.finish(&files, &created, &state.path())
 }
 
 #[tauri::command]
-async fn site_undo_files(app: AppHandle, site_id: String, files: Vec<String>, created: Option<Vec<String>>) -> Result<sites::RestoreReport, String> {
-    undo_files(&app, &site_id, files, created.unwrap_or_default()).await
+fn site_undo_files(state: State<'_, AppState>, site_id: String, token: String) -> Result<sites::RestoreReport, String> {
+    let mut turns = state.turns.lock().unwrap();
+    let turn = turns.get(&site_id).filter(|t| t.token == token).ok_or("Only the latest change can be undone safely.")?;
+    let result = turn.restore(&state.path())?;
+    turns.remove(&site_id);
+    Ok(result)
 }
 
 /// Diagnostics from the preview pane (visible when the app is launched from a terminal).
@@ -207,10 +201,13 @@ fn site_set_publish(state: State<'_, AppState>, site_id: String, command: String
 }
 
 #[tauri::command]
-async fn site_git_commit(state: State<'_, AppState>, site_id: String, message: String) -> Result<sites::GitStatus, String> {
+async fn site_git_commit(state: State<'_, AppState>, site_id: String, message: String, revision: String) -> Result<sites::GitStatus, String> {
     let site = state.site(&site_id)?;
     let env = state.path();
-    tauri::async_runtime::spawn_blocking(move || sites::git_commit(&site.path, &message, &env)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        sites::verify_revision(&site.path, &env, &revision)?;
+        sites::git_commit(&site.path, &message, &env)
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -403,13 +400,7 @@ async fn site_clone(app: AppHandle, state: State<'_, AppState>, input: String, p
     // A pasted repository that brings its own hooks or MCP servers is not trusted until the user says so (PLAN §8e.10
     // D-e1): until then Claude Code ignores its project settings. Anything else is trusted as opening a folder is.
     if site.claude_extras.is_some() { site.claude_trust = Some("ask".into()); } else { sites::mark_trusted(&site.path); }
-    let out = {
-        let mut p = state.persisted.lock().unwrap();
-        match p.sites.iter().find(|s| s.path == site.path) {
-            Some(existing) => existing.clone(),
-            None => { p.sites.insert(0, site.clone()); site }
-        }
-    };
+    let out = state.persisted.lock().unwrap().remember_site(site);
     state.save().map_err(|e| clone::CloneError::new("other", Some(e)))?;
     Ok(out)
 }
@@ -446,9 +437,12 @@ async fn site_sync(state: State<'_, AppState>, site_id: String, apply: bool) -> 
 }
 
 #[tauri::command]
-fn site_env_needs(state: State<'_, AppState>, site_id: String) -> Result<Option<remote::EnvNeeds>, String> {
+async fn site_env_needs(state: State<'_, AppState>, site_id: String) -> Result<Option<remote::EnvNeeds>, String> {
     let site = state.site(&site_id)?;
-    Ok(remote::env_needs(std::path::Path::new(&site.path), site.framework.as_deref()))
+    let root = std::path::Path::new(&site.path);
+    let needs = remote::env_needs(root, site.framework.as_deref());
+    if let Some(fields) = &needs { remote::check_env_privacy(root, &fields.file, &state.path()).await?; }
+    Ok(needs)
 }
 
 /// Values go from the dialog straight to the env file; they never pass through a conversation.
@@ -544,20 +538,31 @@ async fn dev_log(state: State<'_, AppState>, site_id: String) -> Result<Vec<Stri
 
 // ---------- publish ----------
 
-/// `target` is "production" (default) or "preview".
 #[tauri::command]
-async fn publish_run(app: AppHandle, state: State<'_, AppState>, site_id: String, target: Option<String>) -> Result<Value, String> {
+async fn publish_run(app: AppHandle, state: State<'_, AppState>, site_id: String, target: String, revision: String) -> Result<Value, String> {
     let site = state.site(&site_id)?;
-    let preview = target.as_deref() == Some("preview");
-    let cmd = if preview { site.preview.clone().ok_or("No preview command set for this site.")? } else { site.publish.clone().ok_or("No publish command set for this site.")? };
-    sites::run_publish(app, &site, &cmd, &state.path()).await
+    let cmd = match target.as_str() {
+        "preview" => {
+            let cmd = sites::preview_command(&site)?;
+            if cmd.starts_with("git push ") { remote::check_preview_branch(&site.path, &state.path()).await?; }
+            cmd
+        }
+        "production" => site.publish.as_deref().ok_or("Choose a live publishing method first.")?,
+        _ => return Err("Choose Preview or Live.".into()),
+    };
+    sites::verify_revision(&site.path, &state.path(), &revision)?;
+    sites::run_publish(app, &site, cmd, target == "preview", &state.path()).await
 }
 
 #[tauri::command]
-async fn site_git_push(state: State<'_, AppState>, site_id: String) -> Result<String, String> {
+async fn site_git_push(state: State<'_, AppState>, site_id: String, target: String, revision: String) -> Result<String, String> {
+    if target != "production" { return Err("Only live publishing can sync this branch.".into()); }
     let site = state.site(&site_id)?;
     let env = state.path();
-    tauri::async_runtime::spawn_blocking(move || sites::git_push(&site.path, &env)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        sites::verify_revision(&site.path, &env, &revision)?;
+        sites::git_push(&site.path, &env)
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -679,7 +684,19 @@ async fn record_continuation(app: &AppHandle, site_id: &str, id: &str, continues
 
 #[tauri::command]
 async fn agent_start(app: AppHandle, site_id: String, resume: Option<String>, overrides: Option<agent::claude::Overrides>) -> Result<String, String> {
-    start_agent(&app, &site_id, resume, overrides).await
+    let state = app.state::<AppState>();
+    let continues = overrides.as_ref().and_then(|o| o.continues.as_ref()).filter(|id| !id.is_empty());
+    {
+        let owners = state.session_sites.lock().unwrap();
+        for id in resume.iter().chain(continues) {
+            if owners.get(id) != Some(&site_id) {
+                return Err("Open this conversation from its own website before sending.".into());
+            }
+        }
+    }
+    let id = start_agent(&app, &site_id, resume, overrides).await?;
+    state.session_sites.lock().unwrap().insert(id.clone(), site_id);
+    Ok(id)
 }
 
 /// Both return the control request id; a rejection reaches the UI as `agent://control_error` with that id.
@@ -696,8 +713,18 @@ async fn agent_apply_settings(state: State<'_, AppState>, session_id: String, se
 }
 
 #[tauri::command]
-async fn agent_send(state: State<'_, AppState>, session_id: String, text: String, selection: Option<Value>, images: Option<Vec<agent::ImageIn>>) -> Result<(), String> {
+async fn agent_send(state: State<'_, AppState>, site_id: String, session_id: String, token: Option<String>, text: String, selection: Option<Value>, images: Option<Vec<agent::ImageIn>>) -> Result<(), String> {
     let h = state.agent(&session_id).await?;
+    let owner = match &h { agent::Agent::Claude(c) => &c.site_id, agent::Agent::Codex(c) => &c.site_id };
+    if owner != &site_id { return Err("This conversation belongs to a different website.".into()); }
+    let site = state.site(&site_id)?;
+    state.turns.lock().unwrap().remove(&site_id);
+    if let Some(token) = token {
+        let env = state.path();
+        if let Ok(Ok(turn)) = tauri::async_runtime::spawn_blocking(move || undo::Turn::begin(&site.path, &env, token)).await {
+            state.turns.lock().unwrap().insert(site_id, turn);
+        }
+    }
     h.send_user(agent::compose_user_content(&text, selection.as_ref(), &images.unwrap_or_default())).await
 }
 
@@ -748,7 +775,11 @@ async fn sessions_list(app: AppHandle, state: State<'_, AppState>, site_id: Stri
     all.extend(claude.await.map_err(|e| e.to_string())?);
     all.sort_by(|a, b| b.last_modified.cmp(&a.last_modified));
     // A conversation that changed agent is one row: its tail, under the head's title (PLAN §8d.2).
-    Ok(agent::sessions::fold_chains(all, &site.continuations))
+    let mut rows = agent::sessions::fold_chains(all, &site.continuations);
+    // Session IDs also index the live process registry. Never reassign a known ID to another site.
+    let mut owners = state.session_sites.lock().unwrap();
+    rows.retain(|row| owners.entry(row.id.clone()).or_insert_with(|| site_id.clone()) == &site_id);
+    Ok(rows)
 }
 
 #[tauri::command]
@@ -797,7 +828,7 @@ pub fn run() {
             settings_get, settings_set, toolchain_check, models_list,
             updates::update_check, updates::update_install, updates::update_dismiss, updates::app_version,
             review_notes, save_review_notes, site_readiness_sources,
-            sites_list, site_pick_folder, site_add, site_remove, site_refresh, site_install, site_git_status, site_git_init, site_read_text, site_write_text, site_rename, site_git_commit, site_git_diff, site_git_push, site_undo_files, preview_event, site_set_publish, set_badge, request_attention, preview_capture, site_open_editor, site_set_last_session, site_favorite, site_opened, site_new,
+            sites_list, site_pick_folder, site_add, site_remove, site_refresh, site_install, site_git_status, site_git_init, site_read_text, site_write_text, site_rename, site_git_commit, site_git_diff, site_git_push, site_finish_turn, site_undo_files, preview_event, site_set_publish, set_badge, request_attention, preview_capture, site_open_editor, site_set_last_session, site_favorite, site_opened, site_new,
             site_repo_lookup, site_repo_info, site_clone, site_clone_cancel, site_sync, site_env_needs, site_env_save, site_new_dest, site_claude_trust, github_sign_in_start, github_sign_in_wait, github_sign_in_cancel,
             dev_start, dev_stop, dev_status, dev_log, dev_free_port,
             publish_run, publish_cancel,

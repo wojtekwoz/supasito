@@ -1,12 +1,13 @@
+import { readMemory } from "../memory";
 import { create } from "zustand";
 import type { Audit } from "../agentReady";
 import type { Annotation } from "../annotations";
-import { backend, isTauri, type Backend, type ReviewTask } from "../backend";
+import { backend, confirmAction, isTauri, type Backend, type ReviewTask } from "../backend";
 import { FEATURE_BOARD } from "../features";
 import type { Attachment, Catalogue, ClaudeStatus, CloneError, CloneProgress, DeviceCode, DevInfo, EnvNeeds, GitStatus, PermissionRequest, PublishTarget, RepoInfo, RepoLookup, RepoRef, Selection, SessionInfo, SessionOverrides, Settings, Site, SyncStatus, Toolchain, UpdateInfo } from "../types";
 import { addNotice, addPermission, addUser, applyFs, applyMessage, backendOf, concatSegments, emptySession, expirePermissions, handoffItem, handoffText, markUndone, parseRateLimit, resetProcessCost, settlePermission, type PlanWindow, type Segment, type SessionState } from "../agent/transcript";
 import { applyCodexMessage, parseCodexRateLimits } from "../agent/codex";
-import { BUILTIN_MODELS, isCodexModel, mergeModels, setModels, type ModelOption } from "../models";
+import { BUILTIN_MODELS, codexDefault, isCodexModel, mergeModels, setModels, type ModelOption } from "../models";
 import { routeForFile } from "../routes";
 import { parseRepoLink } from "../repo";
 
@@ -55,7 +56,7 @@ function startFreshSession(get: () => Store) {
 export type Device = "desktop" | "tablet" | "phone";
 
 /** `done`: the command succeeded (a git push has no URL to show); `behind`: Publish stopped because GitHub has newer changes. */
-type PublishState = { open: boolean; running: boolean; log: string[]; url: string | null; error: string | null; cancelled: boolean; target: PublishTarget; step: "" | "commit" | "push" | "deploy"; done: boolean; behind: boolean };
+type PublishState = { revision?: string; siteId?: string; open: boolean; running: boolean; log: string[]; url: string | null; error: string | null; cancelled: boolean; target: PublishTarget; step: "" | "check" | "commit" | "push" | "deploy"; done: boolean; behind: boolean };
 /** The private settings dialog: secrets an example env file lists that this Mac lacks. */
 type EnvState = { open: boolean; siteId: string | null; needs: EnvNeeds | null; saving: boolean; error: string | null };
 type DiffState = { open: boolean; loading: boolean; files: string[]; text: string; error: string | null };
@@ -175,8 +176,9 @@ export type Store = {
   devLogs: Record<string, string[]>;
   devLogOpen: boolean;
   git: Record<string, GitStatus>;
-  selection: Selection | null;
-  attachments: Attachment[];
+  composers: Record<string, ComposerState>;
+  setDraftText: (text: string) => void;
+  undo: Record<string, { token: string; resultId?: string; sessionId: string } | undefined>;
   audit: Audit | null;
   auditError: boolean;
   memoryActive: boolean;
@@ -206,8 +208,6 @@ export type Store = {
   publish: PublishState;
   diff: DiffState;
   rules: RulesState;
-  /** Time of the last commit made from Supasito; turns before it can no longer be undone. */
-  committedAt: number;
   newSite: NewSiteState;
   addSite: AddSiteState;
   /** Where each site stands against its remote, from the last check (on open, before Publish, after a turn). */
@@ -221,7 +221,7 @@ export type Store = {
   siteMenuOpen: boolean;
   toast: string | null;
   /** Plan usage is per account, not per session: the last rate_limit_event any session received, for Settings and new sessions. */
-  planUsage: { windows: PlanWindow[]; at: number } | null;
+  planUsage: { provider: "Claude" | "Codex"; windows: PlanWindow[]; at: number } | null;
   /** This build's version, for Settings → Updates. */
   version: string;
   /** A newer version the daily check or "Check now" found, until it is installed or dismissed. */
@@ -267,7 +267,7 @@ export type Store = {
   cancelGithubSignIn: () => void;
   newSession: () => void;
   openSession: (id: string, forSiteId?: string) => Promise<void>;
-  send: (text: string, review?: ReviewTask) => Promise<void>;
+  send: (text: string, review?: ReviewTask, expectedScope?: string) => Promise<void>;
   respondPermission: (sessionId: string, requestId: string, response: unknown, status: "allowed" | "denied") => Promise<void>;
   interrupt: () => Promise<void>;
   stopSession: (id: string) => Promise<void>;
@@ -291,7 +291,7 @@ export type Store = {
   setSelection: (sel: Selection | null) => void;
   addAttachments: (files: File[]) => Promise<void>;
   removeAttachment: (id: string) => void;
-  setPublishCommand: (command: string, key: "publish" | "preview") => Promise<void>;
+  setPublishCommand: (command: string, key: "publish" | "preview") => Promise<boolean>;
   setPreviewPath: (path: string) => void;
   setPreviewInfo: (path: string, title: string) => void;
   setDevice: (d: Device) => void;
@@ -340,17 +340,33 @@ export type Store = {
 
 let api: Backend;
 let initStarted = false;
-let sending = false;
+type ComposerState = { text: string; selection: Selection | null; attachments: Attachment[]; sending: boolean };
+const emptyComposer: ComposerState = { text: "", selection: null, attachments: [], sending: false };
+const scope = (siteId: string, sessionId: string) => JSON.stringify([siteId, sessionId]);
+export const composerKey = (s: Store) => s.currentSiteId && s.currentSessionId ? scope(s.currentSiteId, s.currentSessionId) : "";
+export const composer = (s: Store) => s.composers[composerKey(s)] ?? emptyComposer;
+function patchComposer(s: Store, key: string, patch: Partial<ComposerState>) {
+  if (!key) return {};
+  return { composers: { ...s.composers, [key]: { ...(s.composers[key] ?? emptyComposer), ...patch } } };
+}
+const draftSessions = new Map<string, SessionState>();
+const trustFolder = (path: string, download = false) => confirmAction(
+  download ? "Download and run this website?" : "Open and run this website?",
+  path + "\n\nSupasito will trust this folder, " + (download ? "install its packages, " : "") +
+    "start a local preview and let your assistant read and edit its files. Project commands can run on your Mac. Only open projects you trust.",
+  "Trust and open",
+);
+
 
 let auditSeq = 0;
 const now = () => Date.now();
 /** Explain a failed publish command from its output: most first failures are a hosting CLI that isn't signed in or installed. */
-function publishFailure(cmd: string, code: number | null | undefined, log: string[]): string {
-  const tool = cmd.trim().split(/\s+/)[0] ?? "";
+function publishFailure(cmd: string, log: string[]): string {
+  const tool = cmd.trim().split(/\s+/)[0];
   const text = log.join("\n");
-  if (/command not found|No such file or directory|not recognized/i.test(text) && tool) return `\`${tool}\` isn't installed on this Mac. Install your host's CLI (for example \`npm install -g ${tool}\`), sign in with \`${tool} login\` in Terminal, then try again.`;
-  if (/log ?in|credentials|not authenticated|unauthori[sz]ed|401|403|token/i.test(text) && tool) return `The ${tool} CLI isn't signed in. In Terminal, run \`${tool} login\` inside this site's folder, then try again.`;
-  return `Publish exited with code ${code ?? "?"}. The output above says why; fix it and try again.`;
+  if (/command not found|No such file or directory|not recognized/i.test(text)) return "Install the " + tool + " hosting tool on this Mac, then try again.";
+  if (/log ?in|credentials|not authenticated|unauthori[sz]ed|401|403|token/i.test(text)) return "Sign in to " + (tool === "git" ? "GitHub" : tool) + " on this Mac, then try again.";
+  return "Your host didn’t confirm the upload. Check the details and try again.";
 }
 /** The live Codex list is asked for again when it is an hour old (or was never fetched): on selecting a site, opening Settings, Recheck. */
 const modelsStale = (c: Catalogue | null) => !c || Date.now() - c.codexAt > 3600e3;
@@ -377,7 +393,18 @@ function stopDevServer(siteId: string): Promise<void> {
   devStops.set(siteId, p);
   return p;
 }
-const siteBusy = (st: Store, siteId: string) => (st.sessions[siteId] ?? []).some((x) => st.transcripts[x.id]?.busy);
+/** Use the same provider for draft startup, recovery messages and usage. */
+export function usesCodex(st: Store): boolean {
+  if (st.currentSessionId !== DRAFT) return st.currentSessionId?.startsWith("codex:") ?? false;
+  const model = st.transcripts[DRAFT]?.overrides.model ?? st.settings.model;
+  if (model) return isCodexModel(model);
+  const { claude, codex } = st.tools ?? {};
+  return (!claude?.ok || claude.loggedIn === false) && !!codex?.ok && codex.loggedIn !== false;
+}
+
+export const siteBusy = (st: Store, siteId: string) =>
+  !!st.composers[scope(siteId, DRAFT)]?.sending ||
+  (st.sessions[siteId] ?? []).some((x) => st.transcripts[x.id]?.busy || st.composers[scope(siteId, x.id)]?.sending);
 /** Bumped by every `selectSite`; a call that resumes from an await and finds a newer one bows out. Several calls for
  *  the same site can wait on one pending stop, and `currentSiteId` alone lets all of them start that site's server. */
 let selectGen = 0;
@@ -430,8 +457,8 @@ export const useStore = create<Store>((set, get) => ({
   devLogs: {},
   devLogOpen: false,
   git: {},
-  selection: null,
-  attachments: [],
+  composers: {}, undo: {},
+  setDraftText(text) { set(patchComposer(get(), composerKey(get()), { text })); },
   audit: null,
   auditError: false,
   memoryActive: false,
@@ -449,10 +476,9 @@ export const useStore = create<Store>((set, get) => ({
   previewNonce: 0,
   navigateRequest: null,
   previewRect: null,
-  publish: { open: false, running: false, log: [], url: null, error: null, cancelled: false, target: "production", step: "", done: false, behind: false },
+  publish: { open: false, running: false, log: [], url: null, error: null, cancelled: false, target: "preview", step: "", done: false, behind: false },
   diff: { open: false, loading: false, files: [], text: "", error: null },
   rules: { open: false, loading: false, saving: false, text: "", error: null },
-  committedAt: 0,
   newSite: { running: false, log: [], error: null },
   addSite: emptyAddSite({}),
   sync: {},
@@ -504,16 +530,28 @@ export const useStore = create<Store>((set, get) => ({
         if (changed) set({ transcripts: bump(st.transcripts, sessionId) });
         if (message?.type === "rate_limit_event" || message?.method === "account/rateLimits/updated") {
           const windows = codex ? parseCodexRateLimits(message.params) : parseRateLimit(message.rate_limit_info);
-          if (windows.length) set({ planUsage: { windows, at: now() } });
+          if (windows.length) set({ planUsage: { provider: codex ? "Codex" : "Claude", windows, at: now() } });
         }
         // Follow the page Claude is editing, for the session that is on screen.
-        if (cur.lastWrite && cur.lastWrite.seq !== before && sessionId === st.currentSessionId && st.currentSiteId) {
+        const owner = st.sites.find((s) => st.sessions[s.id]?.some((x) => x.id === sessionId))?.id;
+        if (cur.lastWrite && cur.lastWrite.seq !== before && owner && owner === st.currentSiteId) {
+          set({ viewed: {} });
           const site = st.sites.find((x) => x.id === st.currentSiteId);
           const route = routeForFile(cur.lastWrite.file, site?.path);
-          if (route && route !== st.previewPath) set({ navigateRequest: { path: route, seq: cur.lastWrite.seq } });
+          if (sessionId === st.currentSessionId && route && route !== st.previewPath) set({ navigateRequest: { path: route, seq: cur.lastWrite.seq } });
         }
         if (message?.type === "result" || message?.method === "turn/completed") {
-          const siteId = st.sites.find((s) => (st.sessions[s.id] ?? []).some((x) => x.id === sessionId))?.id ?? st.currentSiteId;
+          const siteId = owner;
+          const turn = siteId && st.undo[siteId];
+          const result = cur.items[cur.items.length - 1];
+          if (siteId && result?.kind === "result" && result.files.length) {
+            if (siteId === st.currentSiteId) set({ viewed: {} });
+            if (turn && turn.sessionId === sessionId && !turn.resultId && !cur.busy) {
+              void api.siteFinishTurn(siteId, turn.token, result.files, result.created).then(() => {
+                if (get().undo[siteId] === turn) set({ undo: { ...get().undo, [siteId]: { ...turn, resultId: result.id } } });
+              }).catch(() => {}); // Never offer Undo without a verified before and after.
+            }
+          }
           if (siteId) void get().refreshGit(siteId);
           if (siteId === get().currentSiteId) void get().refreshAudit();
           // Only the browser simulation reports completion of specific notes. Real edits need human review.
@@ -551,8 +589,7 @@ export const useStore = create<Store>((set, get) => ({
           resetProcessCost(cur);
           const expired = expirePermissions(cur);
           if (cur.busy) {
-            const tail = cur.stderr.slice(-3).map((l) => l.trim()).filter(Boolean).join(" · ");
-            addNotice(cur, code === 0 ? `${agentName(sessionId)} ended the session.` : `${agentName(sessionId)} exited unexpectedly (code ${code ?? "?"}).${tail ? ` ${tail}` : ""} Send a message to resume.`, code === 0 ? "info" : "error");
+            addNotice(cur, code === 0 ? `${agentName(sessionId)} ended the session.` : `${agentName(sessionId)} stopped unexpectedly. Send a message to resume.`, code === 0 ? "info" : "error");
             cur.busy = false;
           }
           set({ running, transcripts: bump(st.transcripts, sessionId) });
@@ -568,9 +605,10 @@ export const useStore = create<Store>((set, get) => ({
         const fallback = typeof requestId === "string" ? pendingControl.get(requestId) : undefined;
         if (fallback) { pendingControl.delete(requestId); fallback(); return; }
         const cur = get().transcripts[sessionId];
-        const msg = typeof error === "string" ? error : JSON.stringify(error);
-        if (cur) { addNotice(cur, `${agentName(sessionId)} rejected a control request: ${msg}`, "error"); set({ transcripts: bump(get().transcripts, sessionId) }); }
-        else get().showToast(`${agentName(sessionId)} rejected a control request: ${msg}`);
+        console.warn("Assistant settings", error);
+        const msg = "couldn’t apply that change. Try again when the assistant is idle.";
+        if (cur) { addNotice(cur, `${agentName(sessionId)} ${msg}`, "error"); set({ transcripts: bump(get().transcripts, sessionId) }); }
+        else get().showToast(`${agentName(sessionId)} ${msg}`);
       });
       await api.on("agent://stderr", ({ sessionId, line }) => {
         const cur = get().transcripts[sessionId];
@@ -584,7 +622,8 @@ export const useStore = create<Store>((set, get) => ({
         const logs = get().devLogs[siteId] ?? [];
         set({ devLogs: { ...get().devLogs, [siteId]: [...logs.slice(-400), line] } });
       });
-      await api.on("publish://log", ({ line }) => {
+      await api.on("publish://log", ({ siteId, line }) => {
+        if (siteId !== get().publish.siteId || !get().publish.running) return;
         set({ publish: { ...get().publish, log: [...get().publish.log, line] } });
       });
       await api.on("install://log", ({ siteId, line }) => {
@@ -612,17 +651,19 @@ export const useStore = create<Store>((set, get) => ({
 
   async selectSite(id) {
     const site = get().sites.find((s) => s.id === id);
-    if (!site) return;
+    if (!site || get().publish.running || get().rules.open) return;
     const previous = get().currentSiteId;
     if (get().boardOpen && previous === id) {
       set({ boardOpen: false, siteMenuOpen: false });
       return;
     }
     const gen = ++selectGen;
-    set({ boardOpen: false, currentSiteId: id, selection: null, picking: false, annotating: false, viewed: {}, audit: null, auditError: false, memoryActive: false, previewPath: "/", previewTitle: "", devLogOpen: false, siteMenuOpen: false, sites: get().sites.map((s) => (s.id === id ? { ...s, lastOpened: Date.now() } : s)) });
+    if (get().publish.open) get().setPublishOpen(false);
+    if (previous && get().currentSessionId === DRAFT) draftSessions.set(previous, get().transcripts[DRAFT]);
+    set({ boardOpen: false, currentSiteId: id, currentSessionId: null, navigateRequest: null, picking: false, annotating: false, viewed: {}, audit: null, auditError: false, memoryActive: false, previewPath: "/", previewTitle: "", devLogOpen: false, siteMenuOpen: false, sites: get().sites.map((s) => (s.id === id ? { ...s, lastOpened: Date.now() } : s)) });
     void get().refreshAudit();
     void api.siteReadText(id, "CLAUDE.md").then((text) => {
-      if (selectGen === gen) set({ memoryActive: !!text.trim() });
+      if (selectGen === gen) set({ memoryActive: readMemory(text).some(Boolean) });
     }).catch(() => {});
     void api.siteOpened(id).catch(() => {});
     // Stop the dev server of the site we are leaving unless one of its sessions is still working.
@@ -634,6 +675,9 @@ export const useStore = create<Store>((set, get) => ({
     const stopping = devStops.get(id);
     const [sessions, devInfo] = await Promise.all([api.sessionsList(id), stopping ? stopping.then(() => api.devStatus(id)) : api.devStatus(id)]);
     if (selectGen !== gen || get().currentSiteId !== id) return; // the user moved on while we were loading
+    // A just-started session can be running before the CLI writes its history file.
+    const live = (get().sessions[id] ?? []).filter((x) => get().running[x.id] && !sessions.some((row) => row.id === x.id));
+    sessions.unshift(...live);
     set({ sessions: { ...get().sessions, [id]: sessions } });
     if (modelsStale(get().catalogue)) void get().refreshModels(true); // after the list, so the two never share the server at once
     if (devInfo) set({ dev: { ...get().dev, [id]: devInfo } });
@@ -642,7 +686,10 @@ export const useStore = create<Store>((set, get) => ({
     // the last session may be the hidden head of a chain now: its row is the tail
     const lastId = site.lastSessionId;
     const last = lastId ? (sessions.find((s) => s.id === lastId) ?? sessions.find((s) => s.chain?.some((c) => c.id === lastId)))?.id ?? sessions[0]?.id : sessions[0]?.id;
-    if (last) await get().openSession(last, id); else get().newSession();
+    const draft = draftSessions.get(id);
+    if (draft) set({ currentSessionId: DRAFT, transcripts: { ...get().transcripts, [DRAFT]: draft } });
+    else if (last) await get().openSession(last, id);
+    else get().newSession();
     if (selectGen !== gen || get().currentSiteId !== id) return;
     if (!devInfo || devInfo.status === "stopped" || devInfo.status === "error") {
       if (site.dev && !site.needsInstall) void get().startDev(id);
@@ -651,7 +698,7 @@ export const useStore = create<Store>((set, get) => ({
 
   async addSiteFromFolder() {
     const path = await api.sitePickFolder();
-    if (!path) return;
+    if (!path || (!get().sites.some((s) => s.path === path) && !await trustFolder(path))) return;
     try {
       const site = await api.siteAdd(path);
       const sites = [site, ...get().sites.filter((s) => s.id !== site.id)];
@@ -673,6 +720,10 @@ export const useStore = create<Store>((set, get) => ({
 
   async removeSite(id) {
     set({ removing: null });
+    if (Object.entries(get().composers).some(([key, c]) => c.sending && JSON.parse(key)[0] === id)) {
+      get().showToast("Wait for your message to finish sending before removing this site.");
+      return;
+    }
     const st = get();
     const ids = new Set((st.sessions[id] ?? []).map((x) => x.id));
     for (const sid of Object.keys(st.running)) if (ids.has(sid)) await api.agentStop(sid).catch(() => {});
@@ -685,7 +736,7 @@ export const useStore = create<Store>((set, get) => ({
     await stopDevServer(id);
     await api.siteRemove(id);
     const sites = get().sites.filter((s) => s.id !== id);
-    set({ sites, annotations: get().annotations.filter((a) => a.siteId !== id) });
+    set({ sites });
     if (get().currentSiteId === id) {
       if (sites[0]) await get().selectSite(sites[0].id); else set({ currentSiteId: null, currentSessionId: null });
     }
@@ -754,6 +805,7 @@ export const useStore = create<Store>((set, get) => ({
     const value = input ?? a.value;
     const repo = parseRepoLink(value);
     if (a.running || !a.folder || !repo) return;
+    if (!await trustFolder(value, true)) return;
     await rememberSitesFolder(get, set);
     set({ addSite: { ...get().addSite, value, repo, running: "clone", progress: { phase: "check" }, log: [], error: null, note: null, signIn: null } });
     try {
@@ -781,7 +833,7 @@ export const useStore = create<Store>((set, get) => ({
       await get().selectSite(id);
       return;
     }
-    if (!l.existingPath) return;
+    if (!l.existingPath || !await trustFolder(l.existingPath)) return;
     try {
       const site = await api.siteAdd(l.existingPath);
       set({ sites: [site, ...get().sites.filter((s) => s.id !== site.id)], addSite: emptyAddSite(get().settings) });
@@ -826,13 +878,18 @@ export const useStore = create<Store>((set, get) => ({
 
   newSession() {
     const t = get().transcripts;
-    set({ currentSessionId: DRAFT, transcripts: { ...t, [DRAFT]: emptySession() }, selection: null, picking: false });
+    const siteId = get().currentSiteId;
+    if (!siteId) return;
+    const draft = draftSessions.get(siteId) ?? emptySession();
+    draftSessions.set(siteId, draft);
+    set({ currentSessionId: DRAFT, transcripts: { ...t, [DRAFT]: draft }, picking: false });
   },
 
   async openSession(id, forSiteId) {
     const siteId = forSiteId ?? get().currentSiteId;
     if (!siteId || get().currentSiteId !== siteId) return;
-    set({ currentSessionId: id, selection: null, picking: false });
+    if (!get().sessions[siteId]?.some((x) => x.id === id)) return;
+    set({ currentSessionId: id, picking: false });
     void api.siteSetLastSession(siteId, id);
     if (get().transcripts[id]?.loaded) return;
     // A conversation that changed agent is a chain of backend sessions (PLAN §8d.2): every segment is replayed with
@@ -869,34 +926,51 @@ export const useStore = create<Store>((set, get) => ({
     }
   },
 
-  async send(text, review) {
+  async send(text, review, expectedScope) {
     const st = get();
+    if (expectedScope !== undefined && expectedScope !== composerKey(st)) {
+      st.showToast("The conversation changed. Your message wasn’t sent.");
+      return;
+    }
     const siteId = st.currentSiteId;
-    if (!siteId || !text.trim() || sending) return;
-    sending = true;
-    let sessionId = st.currentSessionId ?? DRAFT;
-    // Toolbar requests must not send an unfinished draft's screenshot or selection.
-    const selection = review ? null : st.selection;
-    const attachments = review ? [] : st.attachments;
-    if (review) set({ picking: false, annotating: false, panelMin: false });
-    else set({ selection: null, attachments: [], picking: false });
+    if (!siteId || !st.currentSessionId || !text.trim()) { st.showToast("Wait for the conversation to open, then try again."); return; }
+    let sessionId = st.currentSessionId;
+    if (sessionId !== DRAFT && !st.sessions[siteId]?.some((s) => s.id === sessionId)) return;
+    let key = scope(siteId, sessionId);
+    const input = composer(st);
+    if (input.sending || st.publish.running) { st.showToast("Wait for this step to finish, then send again."); return; }
+    const token = siteBusy(st, siteId) ? null : crypto.randomUUID();
+    const selection = review ? null : input.selection;
+    const attachments = review ? [] : input.attachments;
+    set({ ...patchComposer(st, key, { sending: true }), picking: false, ...(review && { annotating: false, panelMin: false }) });
+    let pendingId: string | undefined;
+    let wasBusy = false;
     try {
       if (sessionId === DRAFT) {
         const draft = st.transcripts[DRAFT] ?? emptySession();
-        const id = await api.agentStart(siteId, null, draft.overrides);
+        const overrides = { ...draft.overrides };
+        if (!overrides.model && !st.settings.model && usesCodex(st)) {
+          overrides.model = codexDefault();
+        }
+        const id = await api.agentStart(siteId, null, overrides);
         // the backend may have stopped the continued session while we waited (its exit already landed): read again
         const st2 = get();
         const { handoff: _sent, continues, ...kept } = draft.overrides;
         const transcripts = { ...st2.transcripts, [id]: { ...draft, loaded: true, overrides: kept, backend: backendOf(id) } };
-        delete transcripts[DRAFT];
+        draftSessions.delete(siteId);
+        const active = st2.currentSiteId === siteId && st2.currentSessionId === DRAFT;
+        if (active) delete transcripts[DRAFT];
+        const composers = { ...st2.composers, [scope(siteId, id)]: st2.composers[key] };
+        delete composers[key];
+        key = scope(siteId, id);
         const list = st2.sessions[siteId] ?? [];
         // Continuing a session on the other agent: the new one takes over its row (the backend hides the continued one).
         const head = continues ? list.find((s) => s.id === continues) : null;
         const info: SessionInfo = continues
           ? { ...(head ?? { title: text.trim().slice(0, 90), createdAt: now() }), id, lastModified: now(), messageCount: (head?.messageCount ?? 0) + 1, chain: [...(head?.chain?.length ? head.chain : [{ id: continues }]), { id, model: kept.model ?? null }] }
           : { id, title: text.trim().slice(0, 90), lastModified: now(), createdAt: now(), messageCount: 1 };
-        set({ transcripts, currentSessionId: id, sessions: { ...st2.sessions, [siteId]: [info, ...list.filter((s) => s.id !== continues)] }, running: { ...st2.running, [id]: true } });
-        void api.siteSetLastSession(siteId, id);
+        set({ transcripts, composers, ...(active && { currentSessionId: id }), sessions: { ...st2.sessions, [siteId]: [info, ...list.filter((s) => s.id !== continues)] }, running: { ...st2.running, [id]: true } });
+        if (active || st2.currentSiteId !== siteId) void api.siteSetLastSession(siteId, id);
         sessionId = id;
       } else if (!st.running[sessionId]) {
         await api.agentStart(siteId, sessionId, st.transcripts[sessionId]?.overrides ?? null);
@@ -905,28 +979,48 @@ export const useStore = create<Store>((set, get) => ({
         set({ running: { ...get().running, [sessionId]: true } });
       }
       const cur = get().transcripts[sessionId] ?? emptySession();
+      wasBusy = cur.busy;
       addUser(cur, text.trim(), selection, attachments);
+      pendingId = cur.items[cur.items.length - 1]?.id;
+      set({ undo: { ...get().undo, [siteId]: token ? { token, sessionId } : undefined } });
       get().transcripts[sessionId] = cur;
       set({ transcripts: bump(get().transcripts, sessionId) });
-      await api.agentSend(sessionId, text.trim(), selection, attachments, review);
+      await api.agentSend(siteId, token, sessionId, text.trim(), selection, attachments, review);
+      const latest = get().composers[key];
+      if (!review && latest) set(patchComposer(get(), key, {
+        text: latest.text === input.text ? "" : latest.text,
+        selection: latest.selection === selection ? null : latest.selection,
+        attachments: latest.attachments.filter((a) => !attachments.includes(a)),
+      }));
       const list = (get().sessions[siteId] ?? []).map((s) => (s.id === sessionId ? { ...s, lastModified: now(), messageCount: s.messageCount + 1 } : s));
       set({ sessions: { ...get().sessions, [siteId]: list } });
     } catch (e) {
       const cur = get().transcripts[sessionId] ?? emptySession();
-      addNotice(cur, String(e), "error");
-      cur.busy = false;
-      get().transcripts[sessionId] = cur;
-      set({ transcripts: bump(get().transcripts, sessionId), ...(!review && { selection, attachments }) });
+      if (pendingId) {
+        cur.items = cur.items.filter((item) => item.id !== pendingId);
+        cur.busy = wasBusy;
+      }
+      const message = isAuthFailure(String(e))
+        ? (sessionId.startsWith("codex:") || (sessionId === DRAFT && usesCodex(st))
+          ? "Sign in with codex login in Terminal, then send again." : "Sign in to Claude Code, then send again.")
+        : "Couldn’t send your message. Check your connection and assistant, then try again.";
+      if (import.meta.env.DEV) console.warn("Send failed", e);
+      if (sessionId !== DRAFT || get().currentSiteId === siteId) {
+        addNotice(cur, message, "error");
+        set({ transcripts: { ...get().transcripts, [sessionId]: { ...cur } } });
+      }
+      get().showToast(message);
     } finally {
-      sending = false;
+      set(patchComposer(get(), key, { sending: false }));
     }
   },
 
   async respondPermission(sessionId, requestId, response, status) {
+    try { await api.agentRespond(sessionId, requestId, response); }
+    catch { get().showToast("Couldn’t deliver your decision. Try again."); return; }
     const cur = get().transcripts[sessionId];
     if (cur) { settlePermission(cur, requestId, status); set({ transcripts: bump(get().transcripts, sessionId) }); }
     get().syncBadge();
-    try { await api.agentRespond(sessionId, requestId, response); } catch (e) { get().showToast(String(e)); }
   },
 
   async interrupt() {
@@ -978,23 +1072,23 @@ export const useStore = create<Store>((set, get) => ({
   async setupPreview(siteId) {
     if (get().currentSiteId !== siteId) return;
     startFreshSession(get);
-    await get().send(SETUP_PREVIEW_PROMPT);
+    await get().send(SETUP_PREVIEW_PROMPT, {});
   },
   async fixPreview(siteId, problem) {
     if (get().currentSiteId !== siteId) return;
     const log = [...(get().newSite.error ? [get().newSite.error!] : []), ...(get().devLogs[siteId] ?? [])].slice(-30).join("\n");
     startFreshSession(get);
-    await get().send(fixPreviewPrompt(problem, log));
+    await get().send(fixPreviewPrompt(problem, log), {});
   },
   async syncSite(siteId, apply = true) {
     const site = get().sites.find((s) => s.id === siteId);
     if (!site?.isGit) return;
     // never move files under a turn that is running on this site
-    const r = await api.siteSync(siteId, apply && !siteBusy(get(), siteId)).catch(() => null);
+    const r = await api.siteSync(siteId, apply && !siteBusy(get(), siteId) && !get().publish.open).catch(() => null);
     if (!r) return;
     set({ sync: { ...get().sync, [siteId]: r } });
     if (r.state !== "updated") return;
-    if (get().currentSiteId === siteId) void get().refreshAudit();
+    if (get().currentSiteId === siteId) { set({ viewed: {} }); void get().refreshAudit(); }
     get().showToast(`Brought in ${r.behind} change${r.behind === 1 ? "" : "s"} from GitHub.`);
     void get().refreshGit(siteId);
     try {
@@ -1016,7 +1110,7 @@ export const useStore = create<Store>((set, get) => ({
     if (get().currentSiteId !== siteId) return;
     set({ publish: { ...get().publish, open: false } });
     startFreshSession(get);
-    await get().send(MERGE_PROMPT);
+    await get().send(MERGE_PROMPT, {});
   },
   async openEnv(siteId) {
     if (!siteId) { set({ env: { open: false, siteId: null, needs: null, saving: false, error: null } }); return; }
@@ -1025,7 +1119,7 @@ export const useStore = create<Store>((set, get) => ({
       const needs = await api.siteEnvNeeds(siteId);
       if (get().env.siteId === siteId) set({ env: { ...get().env, needs, error: needs ? null : "Nothing is missing any more." } });
     } catch (e) {
-      set({ env: { ...get().env, error: String(e) } });
+      if (get().env.siteId === siteId) set({ env: { ...get().env, error: String(e) } });
     }
   },
   async saveEnv(values) {
@@ -1056,7 +1150,13 @@ export const useStore = create<Store>((set, get) => ({
     }
   },
   async refreshGit(siteId) {
-    try { const g = await api.siteGitStatus(siteId); set({ git: { ...get().git, [siteId]: g } }); } catch { /* ignore */ }
+    try {
+      const g = await api.siteGitStatus(siteId);
+      const old = get().git[siteId];
+      const changed = get().currentSiteId === siteId && old && old.revision !== g.revision;
+      set({ git: { ...get().git, [siteId]: g }, ...(changed && { viewed: {} }) });
+      if (changed) void get().refreshAudit();
+    } catch { /* Publishing verifies the revision again before any writes. */ }
   },
   async gitInit(siteId) {
     try { await api.siteGitInit(siteId); const site = await api.siteRefresh(siteId); set({ sites: get().sites.map((s) => (s.id === siteId ? site : s)) }); await get().refreshGit(siteId); } catch (e) { get().showToast(String(e)); }
@@ -1069,9 +1169,12 @@ export const useStore = create<Store>((set, get) => ({
     const item = cur.items.find((i) => i.kind === "result" && i.id === resultId);
     if (!item || item.kind !== "result" || item.files.length === 0) return;
     if (!get().git[siteId]?.isGit) { get().showToast("Undo needs git in this folder. Initialise it from the preview pane first."); return; }
-    if (item.at <= get().committedAt) { get().showToast("That turn was committed since; undo it with git instead."); return; }
     try {
-      const r = await api.siteUndoFiles(siteId, item.files, item.created);
+      const turn = get().undo[siteId];
+      if (!turn || turn.sessionId !== sessionId || turn.resultId !== resultId || siteBusy(get(), siteId) || get().publish.running) return;
+      const r = await api.siteUndoFiles(siteId, turn.token);
+      set({ undo: { ...get().undo, [siteId]: undefined } });
+      if (get().currentSiteId === siteId) set({ viewed: {} });
       markUndone(cur, resultId);
       set({ transcripts: bump(get().transcripts, sessionId) });
       const n = (k: number, w: string) => `${k} ${w}${k === 1 ? "" : "s"}`;
@@ -1083,6 +1186,7 @@ export const useStore = create<Store>((set, get) => ({
   },
   previewEvent(kind, detail) { void api?.previewEvent(kind, detail).catch(() => {}); },
   async addAttachments(files) {
+    const key = composerKey(get());
     const accepted = files.filter((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type));
     if (accepted.length === 0) { if (files.length) get().showToast("Only PNG, JPEG, GIF and WebP images can be attached."); return; }
     const read = (f: File) => new Promise<Attachment>((resolve, reject) => {
@@ -1096,16 +1200,23 @@ export const useStore = create<Store>((set, get) => ({
       if (f.size > 5 * 1024 * 1024) { get().showToast(`${f.name || "Image"} is larger than 5 MB.`); continue; }
       try { out.push(await read(f)); } catch { get().showToast(`Could not read ${f.name || "image"}.`); }
     }
-    if (out.length) set({ attachments: [...get().attachments, ...out].slice(0, 6) });
+    if (key !== composerKey(get())) {
+      get().showToast("The conversation changed. Attach the image again in the conversation you intended.");
+      return;
+    }
+    if (out.length) set(patchComposer(get(), key, { attachments: [...composer(get()).attachments, ...out].slice(0, 6) }));
   },
-  removeAttachment(id) { set({ attachments: get().attachments.filter((a) => a.id !== id) }); },
+  removeAttachment(id) { set(patchComposer(get(), composerKey(get()), { attachments: composer(get()).attachments.filter((a) => a.id !== id) })); },
   async setPublishCommand(command, key) {
     const siteId = get().currentSiteId;
-    if (!siteId) return;
+    if (!siteId) return false;
     try {
       const site = await api.siteSetPublish(siteId, command, key);
       set({ sites: get().sites.map((s) => (s.id === siteId ? site : s)) });
-    } catch (e) { get().showToast(String(e)); }
+      await get().refreshGit(siteId);
+      set({ publish: { ...get().publish, revision: get().git[siteId]?.revision } });
+      return true;
+    } catch { get().showToast("Couldn’t save the publishing settings. Check the folder and try again."); return false; }
   },
   async refreshAudit() {
     const id = get().currentSiteId;
@@ -1123,7 +1234,7 @@ export const useStore = create<Store>((set, get) => ({
   recordView(device) { set({ viewed: { ...get().viewed, [device]: true } }); },
   setPicking(on) { set({ picking: on, ...(on && { annotating: false }) }); },
   // A picked element lands in the composer, so a minimised panel comes back for it.
-  setSelection(sel) { set({ selection: sel, picking: false, ...(sel ? { panelMin: false } : {}) }); },
+  setSelection(sel) { set({ ...patchComposer(get(), composerKey(get()), { selection: sel }), picking: false, ...(sel ? { panelMin: false } : {}) }); },
   setPreviewPath(path) {
     const previewPath = path.startsWith("/") ? path : "/" + path;
     if (previewPath !== get().previewPath) set({ previewPath, viewed: {} });
@@ -1159,7 +1270,7 @@ export const useStore = create<Store>((set, get) => ({
     try {
       const text = await api.siteReadText(siteId, "CLAUDE.md");
       if (get().rules !== request || get().currentSiteId !== siteId) return;
-      set({ rules: { ...request, loading: false, text }, memoryActive: !!text.trim() });
+      set({ rules: { ...request, loading: false, text }, memoryActive: readMemory(text).some(Boolean) });
     } catch (e) {
       if (get().rules === request) set({ rules: { ...request, loading: false, readFailed: true, error: String(e) } });
     }
@@ -1170,9 +1281,10 @@ export const useStore = create<Store>((set, get) => ({
     if (!siteId) return;
     set({ rules: { ...get().rules, saving: true, error: null } });
     try {
+      if (await api.siteReadText(siteId, "CLAUDE.md") !== get().rules.text) throw Error("Site memory changed outside Supasito. Copy your edits and reopen it to review the latest version.");
       await api.siteWriteText(siteId, "CLAUDE.md", text);
-      set({ rules: { ...get().rules, open: false, saving: false, text }, memoryActive: !!text.trim() });
-      get().showToast("Site Memory saved in CLAUDE.md.");
+      set({ rules: { ...get().rules, open: false, saving: false, text }, memoryActive: readMemory(text).some(Boolean) });
+      get().showToast("Site memory saved in CLAUDE.md.");
       void get().refreshGit(siteId);
     } catch (e) { set({ rules: { ...get().rules, saving: false, error: String(e) } }); }
   },
@@ -1192,6 +1304,7 @@ export const useStore = create<Store>((set, get) => ({
     // transcript stays where it is: the draft inherits the items under a divider, and the first send starts the new
     // tail, which the backend links to this one (PLAN §8d.2).
     const id = get().currentSessionId;
+    if (composer(get()).sending) { get().showToast("Wait for your message to send before changing assistants."); return; }
     const cur = id ? get().transcripts[id] : null;
     const target = model ? backendOf(isCodexModel(model) ? "codex:" : "") : null;
     const continues = id === DRAFT ? cur?.overrides.continues : null;
@@ -1200,6 +1313,7 @@ export const useStore = create<Store>((set, get) => ({
         // back to the agent the conversation was on: the continuation is off, and the model is a plain change there
         const transcripts = { ...get().transcripts };
         delete transcripts[DRAFT];
+        if (get().currentSiteId) draftSessions.delete(get().currentSiteId!);
         set({ transcripts, currentSessionId: continues });
         const siteId = get().currentSiteId;
         if (siteId) void api.siteSetLastSession(siteId, continues);
@@ -1215,6 +1329,13 @@ export const useStore = create<Store>((set, get) => ({
     }
     if (id && id !== DRAFT && cur && model && target && target !== backendOf(id)) {
       if (cur.busy) { get().showToast(`Wait for ${agentName(id)} to finish this turn, then change it.`); return; }
+      const siteId = get().currentSiteId;
+      if (!siteId) return;
+      const pending = get().composers[scope(siteId, DRAFT)];
+      if (pending && (pending.sending || pending.text || pending.selection || pending.attachments.length)) {
+        get().showToast("Finish your new conversation draft before switching assistants.");
+        return;
+      }
       const handoff = handoffText(cur.items);
       get().newSession();
       const draft = get().transcripts[DRAFT] ?? emptySession();
@@ -1236,6 +1357,7 @@ export const useStore = create<Store>((set, get) => ({
   setPreviewRect(r) { set({ previewRect: r }); },
   async capturePreview() {
     const st = get();
+    const gen = selectGen;
     const rect = st.previewRect;
     const dev = st.currentSiteId ? st.dev[st.currentSiteId] : null;
     if (!rect || dev?.status !== "ready") { get().showToast("The preview must be showing before it can be captured."); return; }
@@ -1243,9 +1365,10 @@ export const useStore = create<Store>((set, get) => ({
     const floating = st.previewFull;
     if (floating) { set({ capturing: true }); await paints(2); }
     try {
+      if (gen !== selectGen || composerKey(st) !== composerKey(get())) return;
       const shot = await api.previewCapture(rect, window.devicePixelRatio || 1);
       const a: Attachment = { id: `${Date.now()}-shot`, name: `preview${st.previewPath === "/" ? "" : st.previewPath.replace(/\//g, "-")}.png`, mediaType: shot.mediaType, data: shot.data, size: shot.bytes };
-      set({ attachments: [...st.attachments.filter((x) => !x.name.startsWith("preview")), a].slice(0, 6) });
+      if (gen === selectGen && composerKey(st) === composerKey(get())) set(patchComposer(get(), composerKey(st), { attachments: [...composer(get()).attachments.filter((x) => !x.name.startsWith("preview")), a].slice(0, 6) }));
     } catch (e) { get().showToast(String(e)); }
     finally { if (floating) set({ capturing: false }); }
   },
@@ -1271,70 +1394,89 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   openPublish() {
+    const siteId = get().currentSiteId;
+    if (!siteId || get().publish.running) return;
+    if (siteBusy(get(), siteId)) { get().showToast("Wait for the assistant to finish editing before publishing."); return; }
+    set({ audit: null, auditError: false });
     void get().refreshAudit();
-    set({ publish: { open: true, running: false, log: [], url: null, error: null, cancelled: false, target: get().publish.target, step: "", done: false, behind: false } });
+    void get().refreshGit(siteId);
+    set({ publish: { siteId, revision: get().git[siteId]?.revision, open: true, running: false, log: [], url: null, error: null, cancelled: false, target: "preview", step: "", done: false, behind: false } });
   },
   async runPublish(target, opts) {
-    const siteId = get().currentSiteId;
-    if (!siteId) return;
-    const site = get().sites.find((s) => s.id === siteId);
+    const st = get();
+    const siteId = st.currentSiteId;
+    if (!siteId || st.publish.siteId !== siteId || !st.publish.open || st.publish.running || siteBusy(st, siteId)) return;
+    const site = st.sites.find((s) => s.id === siteId);
     const cmd = target === "preview" ? site?.preview : site?.publish;
-    if (!cmd) { get().openPublish(); return; }
-    // A command that is itself a push (a downloaded site's default, the Git push preset) is the whole publish.
+    const reviewed = st.git[siteId];
+    if (!cmd || !reviewed) return;
+    if (st.publish.revision !== undefined && st.publish.revision !== reviewed.revision) {
+      set({ publish: { ...st.publish, step: "check", error: "Your website changed. Review the latest version before publishing." } });
+      return;
+    }
     const pushCmd = /^\s*git\s+push\b/.test(cmd);
-    const log: string[] = [];
-    set({ publish: { open: true, running: true, log, url: null, error: null, cancelled: false, target, step: opts.commit ? "commit" : "deploy", done: false, behind: false } });
-    const push = (line: string) => set({ publish: { ...get().publish, log: [...get().publish.log, line] } });
-    const stopIfCancelled = () => {
+    let revision = reviewed.revision;
+    set({ publish: { siteId, open: true, running: true, log: [], url: null, error: null, cancelled: false, target, step: "check", done: false, behind: false } });
+    const update = (patch: Partial<PublishState>) => set({ publish: { ...get().publish, ...patch } });
+    const push = (line: string) => update({ log: [...get().publish.log, line] });
+    const stopped = () => {
       if (!get().publish.cancelled) return false;
-      push("Stopped before deploying.");
-      set({ publish: { ...get().publish, running: false, step: "" } });
+      update({ running: false });
       return true;
     };
     try {
-      // Bring in what GitHub has first, so publishing neither fails on a rejected push nor overwrites it (PLAN §8e.11).
-      if (get().git[siteId]?.remote) {
+      if (reviewed.remote) {
         push("Checking GitHub for newer changes…");
-        const r = await api.siteSync(siteId, true).catch(() => null);
-        if (r) set({ sync: { ...get().sync, [siteId]: r } });
-        if (r?.state === "updated") { push(`Brought in ${r.behind} change${r.behind === 1 ? "" : "s"} from GitHub.`); void get().refreshGit(siteId); }
-        else if (r?.state === "current") push("Up to date with GitHub.");
-        else if (r?.state === "failed") push("Couldn't reach GitHub to check for newer changes. Publishing anyway.");
-        else if (r?.state === "behind") {
-          push(`GitHub has ${r.behind} change${r.behind === 1 ? "" : "s"} this copy doesn't have${r.ahead ? `, and this copy has ${r.ahead} GitHub doesn't` : ""}.`);
-          set({ publish: { ...get().publish, running: false, step: "", behind: true, error: "GitHub has newer changes than this copy. Bring them in first, so publishing doesn't overwrite them." } });
+        const r = await api.siteSync(siteId, true);
+        set({ sync: { ...get().sync, [siteId]: r } });
+        if (stopped()) return;
+        if (r.state === "updated") {
+          set({ viewed: {} });
+          await get().redetectSite(siteId);
+          void get().refreshAudit();
+          throw Error("Your website changed since you reviewed it. Review the latest version before publishing.");
+        }
+        if (r.state === "failed") throw Error("Couldn’t check GitHub for newer changes. Check your connection and try again.");
+        if (r.state === "behind") {
+          update({ running: false, behind: true, error: "GitHub has newer changes. Bring them in and review the result before publishing." });
           return;
         }
-        if (stopIfCancelled()) return;
       }
-      if (opts.commit) {
-        push(`$ git commit -m ${JSON.stringify(opts.message.trim() || "Update site")}`);
-        const g = await api.siteGitCommit(siteId, opts.message.trim() || "Update site");
-        set({ git: { ...get().git, [siteId]: g }, committedAt: Date.now() });
-        push("Committed.");
-        if (stopIfCancelled()) return;
+      const latest = await api.siteGitStatus(siteId);
+      if (stopped()) return;
+      if (latest.revision !== revision || siteBusy(get(), siteId)) throw Error("Your website changed. Review the latest version before publishing.");
+      if (pushCmd && latest.changed && !opts.commit) throw Error("Save a backup first so the published version includes your changes.");
+      if (opts.commit && latest.changed) {
+        update({ step: "commit" });
+        push("Saving a local backup…");
+        const g = await api.siteGitCommit(siteId, opts.message.trim() || "Update site", revision);
+        set({ git: { ...get().git, [siteId]: g }, undo: { ...get().undo, [siteId]: undefined } });
+        revision = g.revision;
+        if (stopped()) return;
+        if (g.changed) throw Error("More files changed while saving. Review your site again.");
       }
-      if (opts.push && !pushCmd) {
-        set({ publish: { ...get().publish, step: "push" } });
-        push("$ git push -u origin HEAD");
-        const out = await api.siteGitPush(siteId);
-        if (out) push(out);
-        if (stopIfCancelled()) return;
+      if (target === "production" && opts.push && !pushCmd) {
+        update({ step: "push" });
+        push("Syncing backup to GitHub…");
+        push(await api.siteGitPush(siteId, target, revision));
+        if (stopped()) return;
       }
-      if (stopIfCancelled()) return;
-      set({ publish: { ...get().publish, step: pushCmd ? "push" : "deploy" } });
-      push(`$ ${cmd}`);
-      const r = await api.publishRun(siteId, target);
-      const cancelled = get().publish.cancelled;
-      // git push prints GitHub's "create a pull request" link, which is not the site
-      set({ publish: { ...get().publish, running: false, step: "", done: !cancelled && r.ok, url: cancelled || pushCmd ? null : r.url ?? null, error: cancelled || r.ok ? null : publishFailure(cmd, r.code, get().publish.log) } });
-      void get().refreshGit(siteId);
+      update({ step: pushCmd ? "push" : "deploy" });
+      const r = await api.publishRun(siteId, target, revision);
+      if (stopped()) return;
+      update({ running: false, done: r.ok, url: r.ok && !pushCmd ? r.url ?? null : null,
+        error: r.ok ? null : publishFailure(cmd, [...get().publish.log, ...(r.log ?? [])]) });
     } catch (e) {
-      set({ publish: { ...get().publish, running: false, step: "", error: String(e) } });
-    }
+      if (!stopped()) {
+        const detail = e instanceof Error ? e.message : String(e);
+        const friendly = /^(Your website|Couldn’t|Choose |Save a backup|More files|Git already|Git doesn)/.test(detail);
+        if (!friendly) push(detail);
+        update({ running: false, done: false, url: null, error: friendly ? detail : publishFailure(cmd, [detail]) });
+      }
+    } finally { void get().refreshGit(siteId); }
   },
   async cancelPublish() {
-    const siteId = get().currentSiteId;
+    const siteId = get().publish.siteId;
     if (!siteId || !get().publish.running) return;
     set({ publish: { ...get().publish, cancelled: true } });
     // commit/push finish on their own and the flow stops before deploying; a running deploy is killed

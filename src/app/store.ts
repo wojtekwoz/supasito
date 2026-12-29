@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { Audit } from "../agentReady";
 import type { Annotation } from "../annotations";
 import { backend, isTauri, type Backend, type ReviewTask } from "../backend";
+import { FEATURE_BOARD } from "../features";
 import type { Attachment, Catalogue, ClaudeStatus, CloneError, CloneProgress, DeviceCode, DevInfo, EnvNeeds, GitStatus, PermissionRequest, PublishTarget, RepoInfo, RepoLookup, RepoRef, Selection, SessionInfo, SessionOverrides, Settings, Site, SyncStatus, Toolchain, UpdateInfo } from "../types";
 import { addNotice, addPermission, addUser, applyFs, applyMessage, backendOf, concatSegments, emptySession, expirePermissions, handoffItem, handoffText, markUndone, parseRateLimit, resetProcessCost, settlePermission, type PlanWindow, type Segment, type SessionState } from "../agent/transcript";
 import { applyCodexMessage, parseCodexRateLimits } from "../agent/codex";
@@ -417,9 +418,9 @@ export const useStore = create<Store>((set, get) => ({
   settings: {},
   settingsOpen: false,
   sites: [],
-  boardOpen: !isTauri && !location.search,
+  boardOpen: FEATURE_BOARD && !isTauri && !location.search,
   boardCardId: "",
-  openBoard(boardCardId = "") { set({ boardOpen: true, boardCardId, picking: false, annotating: false, siteMenuOpen: false }); },
+  openBoard(boardCardId = "") { if (!FEATURE_BOARD) return; set({ boardOpen: true, boardCardId, picking: false, annotating: false, siteMenuOpen: false }); },
   currentSiteId: null,
   sessions: {},
   currentSessionId: null,

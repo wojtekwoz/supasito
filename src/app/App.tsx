@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useStore } from "./store";
 import { Board } from "./Board";
+import { FEATURE_BOARD } from "../features";
 import { Rail } from "./Rail";
 import { SessionPane } from "./Session";
 import { Preview } from "./Preview";
@@ -14,7 +15,7 @@ export default function App() {
   const ready = useStore((s) => s.ready);
   const fatal = useStore((s) => s.fatal);
   const toast = useStore((s) => s.toast);
-  const board = useStore((s) => s.boardOpen);
+  const board = useStore((s) => FEATURE_BOARD && s.boardOpen);
   const full = useStore((s) => s.previewFull && !!s.currentSiteId);
   // The floating conversation reacts to these: it fades while picking, moves above the dev log, hides for a capture.
   const picking = useStore((s) => s.picking || s.annotating);
@@ -117,7 +118,7 @@ export default function App() {
   return (
     <div className={cx("app", board && "on-board", !board && full && "full", picking && "picking", !board && devLogOpen && "devlog", capturing && "capturing")}>
       <ErrorBoundary label="rail"><Rail /></ErrorBoundary>
-      {board && <ErrorBoundary label="board"><Board /></ErrorBoundary>}
+      {FEATURE_BOARD && board && <ErrorBoundary label="board"><Board /></ErrorBoundary>}
       <ErrorBoundary label="session"><SessionPane /></ErrorBoundary>
       <ErrorBoundary label="preview"><Preview /></ErrorBoundary>
       <AddSiteDialog />

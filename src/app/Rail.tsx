@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DRAFT, useSessionsOfCurrentSite, useStore } from "./store";
 import { useBoard } from "./boardStore";
+import { FEATURE_BOARD } from "../features";
 import { isCodexModel } from "../models";
 import { ago, cx } from "../util";
 import { Book, Code, Folder, Gear, Plus, Sparkle, Star, Trash } from "../ui/Icons";
@@ -13,7 +14,7 @@ const MENU_AT = 6;
 
 export function Rail() {
   const sites = useStore((s) => s.sites);
-  const currentSiteId = useStore((s) => s.boardOpen ? null : s.currentSiteId);
+  const currentSiteId = useStore((s) => (FEATURE_BOARD && s.boardOpen) ? null : s.currentSiteId);
   const selectSite = useStore((s) => s.selectSite);
   const addSiteFromFolder = useStore((s) => s.addSiteFromFolder);
   const openAddSite = useStore((s) => s.openAddSite);
@@ -25,9 +26,9 @@ export function Rail() {
   const openSiteInEditor = useStore((s) => s.openSiteInEditor);
   const renameSite = useStore((s) => s.renameSite);
   const openRules = useStore((s) => s.openRules);
-  const board = useStore((s) => s.boardOpen);
+  const board = useStore((s) => FEATURE_BOARD && s.boardOpen);
   const openBoard = useStore((s) => s.openBoard);
-  const reviews = useBoard((s) => s.cards.filter((c) => c.stage === "review" && sites.some((site) => site.id === c.siteId)).length);
+  const reviews = useBoard((s) => FEATURE_BOARD ? s.cards.filter((c) => c.stage === "review" && sites.some((site) => site.id === c.siteId)).length : 0);
   const [showAll, setShowAll] = useState(false);
   const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
   const sessions = useSessionsOfCurrentSite();
@@ -54,13 +55,13 @@ export function Rail() {
     <aside className="pane rail">
       <div className="titlebar drag" data-tauri-drag-region />
       <div className="rail-body">
-        <button className={cx("row", "board-link", board && "on")} aria-pressed={board} onClick={() => openBoard()}>
+        {FEATURE_BOARD && <button className={cx("row", "board-link", board && "on")} aria-pressed={board} onClick={() => openBoard()}>
           <svg className="glyph" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
             <rect x="1.5" y="2" width="13" height="12" rx="2" /><path d="M6 2v12M10 2v12" />
           </svg>
           <span className="t">Changes Board</span>
           {reviews > 0 && <span className="review-count" title="Ready for review">{reviews}</span>}
-        </button>
+        </button>}
         <div>
           <div className="section-h">
             <span>Sites</span>
@@ -179,7 +180,7 @@ function UpdateRow() {
  *  star and the trash; Open a folder and New site at the bottom. ↑↓ move, Enter selects, Escape closes (App.tsx). */
 function SiteMenu() {
   const sites = useStore((s) => s.sites);
-  const currentSiteId = useStore((s) => s.boardOpen ? null : s.currentSiteId);
+  const currentSiteId = useStore((s) => (FEATURE_BOARD && s.boardOpen) ? null : s.currentSiteId);
   const selectSite = useStore((s) => s.selectSite);
   const favoriteSite = useStore((s) => s.favoriteSite);
   const askRemoveSite = useStore((s) => s.askRemoveSite);

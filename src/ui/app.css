@@ -332,7 +332,7 @@ input.path { flex: 1; outline: none; border-color: var(--accent); color: var(--i
 .modal .foot .btn.ghost { border-color: transparent; }
 .modal .foot .btn.ghost:hover { background: var(--line); }
 .modal .row2 { display: grid; grid-template-columns: 122px minmax(0, 1fr); gap: 10px; align-items: center; }
-/* Tabs at the top of a dialog (Settings: Claude / Interface). */
+/* Dialog tabs */
 .tabs { display: inline-flex; align-self: flex-start; gap: 2px; background: var(--rail); border-radius: var(--r); padding: 2px; }
 .tabs button { height: 26px; padding: 0 12px; border-radius: var(--r-sm); font-size: var(--font-body); color: var(--ink-2); }
 .tabs button:hover { color: var(--ink); }
@@ -476,36 +476,27 @@ input.path { flex: 1; outline: none; border-color: var(--accent); color: var(--i
 .suggest-item:hover, .suggest-item.on { background: var(--accent-soft); color: var(--accent); }
 .suggest-hint { padding: 4px 8px 2px; font-size: var(--font-meta); color: var(--ink-3); }
 
-/* Toolchain checklist (first run, settings) */
-.checklist { display: grid; gap: 10px; text-align: left; }
-.checklist .check { display: grid; grid-template-columns: 10px 96px 1fr; column-gap: 10px; align-items: baseline; font-size: var(--font-body); }
-.checklist .check .label { color: var(--ink); font-weight: 600; }
-.checklist .check .detail { color: var(--ink-2); }
-.checklist .check.missing .detail { color: var(--err); }
-.checklist .check.warn .detail { color: var(--warn); }
-.checklist .check .fix { grid-column: 3; color: var(--ink-2); font-size: var(--font-body); line-height: 1.5; }
+/* Only the setup steps that still need attention. */
+.checklist { display: grid; gap: var(--s3); text-align: left; }
+.checklist .check { display: grid; gap: var(--s1); }
+.checklist .check + .check { padding-top: var(--s3); border-top: 1px solid var(--hairline); }
+.checklist .check strong { font-weight: 550; }
+.checklist .fix { color: var(--ink-2); line-height: 1.55; }
+.checklist .fix > span { display: block; }
+.checklist .fix > span + span { margin-top: var(--s1); }
 .checklist .check .fix button { font-family: var(--mono); font-size: var(--font-small); background: var(--elev); border: 1px solid var(--line-2); border-radius: 4px; padding: 1px 5px; }
 .checklist .check .fix button.cmd { cursor: pointer; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.checklist .check .fix button.cmd.block { display: block; width: fit-content; max-width: 100%; margin: 4px 0 0; }
 .checklist .check .fix button.cmd:hover { border-color: var(--ink-2); color: var(--ink); }
 .checklist .check .fix a { color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .checklist .check .fix a:hover { color: var(--ink); }
-.checklist .check-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line-2); align-self: center; }
-.checklist .check-dot.ok { background: var(--ok); }
-.checklist .check-dot.no { background: var(--err); }
-.checklist .check-dot.warn { background: var(--warn); }
 .checklist .actions { display: flex; gap: var(--s2); justify-content: flex-start; margin-top: 4px; }
-/* "Where Supasito looked": the searched PATH, folded away until a missing tool makes it the question. */
-.checklist .searched { margin-top: 2px; }
-.checklist .searched .btn { padding-left: 0; }
+.checklist .searched { min-width: 0; color: var(--ink-2); font-size: var(--font-small); }
+.checklist .searched summary { cursor: pointer; }
 .checklist .searched p { color: var(--ink-2); font-size: var(--font-body); line-height: 1.5; margin: 4px 0; }
-.checklist .searched button.cmd { cursor: pointer; font-size: var(--font-small); line-height: 1.6; user-select: text; }
+.checklist .searched button.cmd { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; cursor: pointer; font-size: var(--font-small); line-height: 1.6; user-select: text; }
 .checklist .searched button.cmd:hover { border-color: var(--ink-2); color: var(--ink); }
-.checklist.compact { gap: 6px; }
-.checklist.compact .check { grid-template-columns: 8px 80px 1fr; font-size: var(--font-small); }
-.checklist.compact .check .fix { font-size: var(--font-small); }
 .welcome .box.wide { max-width: 460px; }
-.welcome .box .checklist { padding: 12px 14px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--elev); }
+.welcome .box .checklist { padding: var(--s4); border: 1px solid var(--hairline); border-radius: 10px; background: var(--elev); }
 
 /* Usage: the context ring in the composer bar, its popover, and plan rows (also in Settings) */
 .usage-btn { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 6px; border-radius: var(--r-sm); color: var(--ink-3); font-size: var(--font-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -543,7 +534,8 @@ input.path { flex: 1; outline: none; border-color: var(--accent); color: var(--i
 .add-field .lead.link { color: var(--accent); }
 .add-field .text-input { padding: 8px 10px 8px 32px; font-size: var(--font-message); }
 .add-body { display: flex; flex-direction: column; gap: 10px; min-height: 20px; }
-.add-body .mono { font-family: var(--mono); font-size: 0.93em; }
+.add-body .mono { font-family: var(--mono); font-size: 0.93em; overflow-wrap: anywhere; }
+.add-body > p { margin: 0; color: var(--ink-2); }
 .add-line { display: flex; align-items: center; gap: 7px; font-size: var(--font-body); color: var(--ink-2); min-width: 0; }
 .add-line.muted { color: var(--ink-3); }
 .add-line.warn { color: var(--warn); align-items: flex-start; }
@@ -562,9 +554,6 @@ input.path { flex: 1; outline: none; border-color: var(--accent); color: var(--i
 .add-sub { display: flex; gap: 7px; align-items: center; font-size: var(--font-small); color: var(--ink-2); border-top: 1px solid var(--line); padding-top: 7px; margin-top: 2px; }
 .add-sub .glyph { width: 14px; height: 14px; flex: none; color: var(--ink-3); }
 .add-sub b { color: var(--ink); font-weight: 600; }
-.add-where { border: 1px solid var(--accent-line); background: var(--accent-soft); border-radius: 9px; padding: 10px 12px; display: grid; gap: 3px; }
-.add-where .add-line { color: var(--ink); }
-.add-where p { margin: 0 0 0 22px; font-size: var(--font-small); color: var(--ink-2); }
 .add-found { display: flex; gap: 10px; align-items: flex-start; border: 1px solid rgba(91, 209, 160, 0.35); background: rgba(91, 209, 160, 0.10); border-radius: 9px; padding: 11px 12px; }
 .add-found .glyph { width: var(--icon); height: var(--icon); flex: none; color: var(--ok); margin-top: 2px; }
 .add-found div { display: grid; gap: 2px; min-width: 0; }
@@ -687,29 +676,33 @@ kbd { font-family: var(--mono); font-size: var(--font-meta); border: 1px solid v
 .start-screen .box > .actions { margin: var(--s2) 0; }
 .start-screen .box > .actions .btn { height: 34px; padding-inline: 14px; }
 .start-screen .box > .actions .btn:not(.primary) { border-color: var(--line-2); }
-.start-screen .tip + .tip { margin-top: -6px; }
 .settings-dialog select.text-input {
   appearance: none; -webkit-appearance: none; min-height: 32px; padding-right: 28px;
   background-image: linear-gradient(45deg, transparent 50%, var(--ink-2) 50%), linear-gradient(135deg, var(--ink-2) 50%, transparent 50%);
   background-position: calc(100% - 14px) center, calc(100% - 10px) center;
   background-size: 4px 4px; background-repeat: no-repeat;
 }
-.settings-dialog .fast-row { align-items: start; }
+.settings-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+.settings-section + .settings-section { border-top: 1px solid var(--hairline); margin-top: var(--s4); padding-top: var(--s4); }
+.settings-section h3, .settings-section .developer-mode { margin: 0; color: var(--ink); font-size: var(--font-body); font-weight: 550; }
+.settings-section .developer-mode + p { padding-left: 21px; }
+.settings-section input[type="checkbox"] { margin: 0; accent-color: var(--accent-2); }
+.settings-line { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); color: var(--ink-2); }
+.settings-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
+.settings-dialog .fast-row, .settings-dialog .plan { align-items: start; }
+.settings-dialog .plan h3 { font-size: var(--font-small); font-weight: 500; }
+.settings-dialog .update-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
 .settings-hint { margin: 0; color: var(--ink-2); font-size: var(--font-small); }
-.settings-dialog .setup-row { align-items: start; padding: var(--s2) 0 var(--s4); border-bottom: 1px solid var(--line-2); }
 .settings-dialog .row2 > label, .memory-dialog label { color: var(--ink); font-weight: 500; }
 .modal > p { margin: 0; color: var(--ink-2); }
 .modal, .audit-pop { scroll-padding-bottom: 68px; }
-.check-help { color: var(--ink-2); font-size: var(--font-small); }
 .checklist .cmd { text-align: left; }
 .memory-dialog textarea { font-weight: 400; }
-.modal .foot .btn:not(.primary, .ghost), .preflight .btn, .settings-dialog .checklist .btn:not(.ghost) { border-color: var(--line-2); }
+.modal .foot .btn:not(.primary, .ghost), .preflight .btn, .settings-section .btn:not(.primary, .ghost) { border-color: var(--line-2); }
 .text-input:focus, .rules:focus, .composer .box:focus-within, .path:focus-within { box-shadow: 0 0 0 2px var(--accent-soft); }
 @media (max-height: 720px) {
   .settings-dialog, .audit-pop { gap: var(--s2); }
-  .settings-dialog .setup-row { padding-block: var(--s1) var(--s2); }
-  .settings-dialog > .settings-hint { margin-top: var(--s2); }
-  .settings-dialog .checklist.compact { gap: var(--s1); }
+  .settings-section + .settings-section { margin-top: var(--s3); padding-top: var(--s3); }
   .audit-pop { padding-block: var(--s3) var(--s4); }
   .audit-pop .review-check { padding-top: 7px; }
   .audit-pop .foot { margin-top: 0; }

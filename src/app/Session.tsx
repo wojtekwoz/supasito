@@ -11,7 +11,7 @@ import { PermissionCard, QuestionCard } from "./Approval";
 import { Checklist, agentBlocked, claudeUsable, codexUsable, toolsMissing, toolsWarn } from "./Checklist";
 import { UsageButton } from "./Usage";
 import type { Selection } from "../types";
-import { useShown } from "./ui";
+import { useDeveloperMode } from "./ui";
 import { routeForFile } from "../routes";
 
 export function SessionPane() {
@@ -40,7 +40,7 @@ export function SessionPane() {
   const panelMin = useStore((s) => s.panelMin);
   const setPanelMin = useStore((s) => s.setPanelMin);
   const setPreviewFull = useStore((s) => s.setPreviewFull);
-  const showKnobs = useShown("knobs");
+  const developerMode = useDeveloperMode();
   const pane = useRef<HTMLElement>(null);
   // A dragged panel stays inside the window when it grows (a reply arriving) or the window shrinks.
   useEffect(() => {
@@ -118,7 +118,7 @@ export function SessionPane() {
         : <Transcript items={session?.items ?? []} busy={!!session?.busy} root={site.path} sessionId={currentSessionId} />}
       <Composer />
       {/* The session's knobs are the last thing in the pane, under the composer: model, effort, permission mode, fast mode. */}
-      {showKnobs && currentSessionId && !agentBlocked(tools) && (
+      {developerMode && currentSessionId && !agentBlocked(tools) && (
         <div className="knobs">
           <Knobs session={session} mode={currentSessionId !== DRAFT && running ? session?.mode ?? null : undefined} />
         </div>
@@ -223,14 +223,10 @@ function Knobs({ session, mode }: { session: SessionState | null; mode?: string 
 
 /** Shown instead of the transcript while no agent can run: neither Claude Code nor Codex is installed and signed in. */
 function Setup() {
-  const tools = useStore((s) => s.tools);
-  const installed = [tools?.claude.ok ? "Claude Code" : null, tools?.codex?.ok ? "Codex" : null].filter(Boolean) as string[];
-  const signedOut = installed.length > 0;
   return (
     <div className="welcome">
       <div className="box wide" style={{ textAlign: "left" }}>
-        <h2>{signedOut ? `Sign in to ${installed.join(" or ")}` : "Supasito needs Claude Code or Codex"}</h2>
-        <p>Choose one assistant to edit your website. Sign in with your Claude or ChatGPT account, then click Check again.</p>
+        <h2>Before you start</h2>
         <Checklist />
       </div>
     </div>
@@ -266,7 +262,6 @@ function Welcome() {
             <button className="btn primary" onClick={() => void addSiteFromFolder()} title="Open a website folder on your Mac"><Folder />Open a website</button>
             <button className="btn" onClick={() => openAddSite(true)} title="Start a new site or paste a GitHub link"><Plus />Start a new site</button>
           </div>
-          {firstRun && !missing && !warn && <p className="tip">When you add a site, you’ll choose where to save it.</p>}
           <p className="tip">Paste a GitHub link with <kbd>⌘V</kbd></p>
         </div>
       </div>
@@ -282,10 +277,7 @@ function Transcript({ items, busy, root, sessionId }: { items: Item[]; busy: boo
   // position), so its end must be re-stuck when the layout changes.
   const full = useStore((s) => s.previewFull);
   const min = useStore((s) => s.panelMin);
-  // Until Developer mode has its own switch, the developer log is the opt-in.
-  const advanced = useShown("devLog");
-  const showSteps = useShown("steps") && advanced;
-  const showThinking = useShown("thinking") && advanced;
+  const developerMode = useDeveloperMode();
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -296,28 +288,28 @@ function Transcript({ items, busy, root, sessionId }: { items: Item[]; busy: boo
   useEffect(() => {
     const el = ref.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items, busy, full, min]);
+  }, [items, busy, full, min, developerMode]);
 
   // Group consecutive tools only in the detailed view. The result carries the turn summary.
   const groups: (Item | Item[])[] = [];
   for (const it of items) {
     const last = groups[groups.length - 1];
     if (it.kind === "tool") {
-      if (!showSteps) continue;
+      if (!developerMode) continue;
       if (Array.isArray(last)) last.push(it); else groups.push([it]);
     } else groups.push(it);
   }
 
   const waiting = busy && !items.some((item) =>
     (item.kind === "permission" && item.status === "pending") ||
-    (item.kind === "assistant" && item.streaming && (showThinking || item.text || item.phase !== "thinking")));
+    (item.kind === "assistant" && item.streaming && (developerMode || item.text || item.phase !== "thinking")));
 
   return (
     <div className="transcript" ref={ref}>
       {groups.map((g, i) => {
         if (Array.isArray(g)) return <Steps key={"g" + i} items={g} root={root} />;
-        if (g.kind === "result") return <TurnEnd key={g.id} item={g} sessionId={sessionId} showSteps={showSteps} />;
-        return <Entry key={g.id} item={g} sessionId={sessionId} showThinking={showThinking} />;
+        if (g.kind === "result") return <TurnEnd key={g.id} item={g} sessionId={sessionId} showSteps={developerMode} />;
+        return <Entry key={g.id} item={g} sessionId={sessionId} showThinking={developerMode} />;
       })}
       {waiting && (
         <div className="step" style={{ color: retry ? "var(--warn)" : "var(--ink-3)" }}><span className="st running" /><span className="label">{retry ? retryText(retry) : "Working…"}</span></div>
@@ -497,13 +489,12 @@ function Composer() {
   const addAttachments = useStore((s) => s.addAttachments);
   const removeAttachment = useStore((s) => s.removeAttachment);
   const claudeOk = useStore((s) => !!s.tools && !agentBlocked(s.tools));
-  const advanced = useShown("devLog");
-  const showUsage = useShown("usage") && advanced;
+  const developerMode = useDeveloperMode();
   const busy = !!session?.busy;
   const canSend = !loading && !sending && (text.trim().length > 0 || attachments.length > 0) && claudeOk;
   const [cmdIndex, setCmdIndex] = useState(0);
   const [dismissed, setDismissed] = useState("");
-  const slashMatch = advanced && /^\/([\w:-]*)$/.exec(text);
+  const slashMatch = developerMode && /^\/([\w:-]*)$/.exec(text);
   const commands = session?.commands ?? [];
   const suggestions = slashMatch && dismissed !== text ? commands.filter((c) => c.toLowerCase().startsWith(slashMatch[1].toLowerCase())).slice(0, 8) : [];
   const pickCommand = (c: string) => { setText(`/${c} `); setCmdIndex(0); ref.current?.focus(); };
@@ -582,7 +573,7 @@ function Composer() {
           {sending && <span role="status" className="hint">Sending…</span>}
           {!sending && dragging && <span className="hint">Drop the image to attach it</span>}
           <span className="sp" />
-          {showUsage && <UsageButton />}
+          {developerMode && <UsageButton />}
           {busy
             ? <button className="send stop" title="Stop" aria-label="Stop" onClick={() => void interrupt()}><Stop /></button>
             : <button className="send" title="Send" aria-label="Send" disabled={!canSend} onClick={submit}><Send /></button>}

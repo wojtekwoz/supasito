@@ -6,7 +6,7 @@ import type { Annotation } from "../annotations";
 import { Pins, ReviewDialog, type ReviewPanel } from "./Review";
 import { isTauri } from "../backend";
 import type { DevProblem } from "../types";
-import { useShown } from "./ui";
+import { useDeveloperMode } from "./ui";
 
 const widths: Record<Device, string> = { desktop: "100%", tablet: "834px", phone: "390px" };
 
@@ -51,9 +51,7 @@ export function Preview() {
   const openEnv = useStore((s) => s.openEnv);
   const dismissEnv = useStore((s) => s.dismissEnv);
   const envDismissed = useStore((s) => (s.currentSiteId ? !!s.envDismissed[s.currentSiteId] : false));
-  const showDevices = useShown("devices");
-  const showPoint = useShown("previewPick");
-  const showLog = useShown("devLog");
+  const developerMode = useDeveloperMode();
 
   const frame = useRef<HTMLIFrameElement>(null);
   const [loaded, setLoaded] = useState<HTMLIFrameElement | null>(null);
@@ -136,7 +134,7 @@ export function Preview() {
   return (
     <section className="pane preview">
       <div className="titlebar drag" data-tauri-drag-region>
-        {showDevices && <div className="seg" role="group" aria-label="Preview width">
+        <div className="seg" role="group" aria-label="Preview width">
           {(["desktop", "phone"] as const).map((d) => (
             <button key={d} className={cx("icon-btn", device === d && "on")} title={d === "phone" ? "Mobile" : "Desktop"}
               aria-label={d === "phone" ? "Mobile" : "Desktop"} aria-pressed={device === d}
@@ -144,16 +142,16 @@ export function Preview() {
               {d === "desktop" ? <Desktop /> : <Phone />}
             </button>
           ))}
-        </div>}
+        </div>
         <PagePill key={"path-" + site.id} path={previewPath} navigate={navigate} />
-        {showPoint && <button className="point" title="Point to an element for chat (⌘⇧E)" aria-pressed={picking}
+        <button className="point" title="Point to an element for chat (⌘⇧E)" aria-pressed={picking}
           aria-keyshortcuts="Meta+Shift+e" disabled={!ready} onClick={() => setPicking(!picking)}>
           <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
             <path d="M3 2.5 13 7.4 8.6 9 7 13.5Z" />
           </svg>
           Point
-        </button>}
-        <PreviewMenu key={site.id} ready={ready} isMock={isMock} notes={notes} reload={reload} showLog={showLog} />
+        </button>
+        <PreviewMenu key={site.id} ready={ready} isMock={isMock} notes={notes} reload={reload} developerMode={developerMode} />
         <button className="publish" onClick={openPublish} disabled={siteBusy}
           title={siteBusy ? "Wait for the assistant to finish editing" : git?.changed ? "Unpublished changes" : "Review and publish"}>
           {git && git.changed > 0 && <span className="change-dot" aria-hidden="true" />}Publish
@@ -225,7 +223,7 @@ export function Preview() {
               ) : dev?.status === "error" && dev.problem?.kind === "port" ? (
                 <>
                   <h3>The preview address is in use</h3>
-                  <PortTakenNote problem={dev.problem} otherSite={siteName(dev.problem.holder?.siteId)} log={devLog.slice(-6).join("\n") || dev.command} />
+                  <PortTakenNote problem={dev.problem} otherSite={siteName(dev.problem.holder?.siteId)} log={developerMode ? devLog.slice(-6).join("\n") || dev.command : null} />
                   <div style={{ display: "flex", gap: 8 }}>
                     {dev.problem.holder && <button className="btn" onClick={() => void freePortAndRestart(site.id)}>{dev.problem.holder.siteId ? `Stop ${siteName(dev.problem.holder.siteId) ?? "it"} and try again` : "Stop it and try again"}</button>}
                     <button className="btn primary" onClick={() => void restartDev(site.id)}>Try again</button>
@@ -236,7 +234,7 @@ export function Preview() {
                   <h3>{dev.status === "error" ? "The preview couldn't start" : "The preview stopped"}</h3>
                   <p>{dev.status === "error" ? "Try again or let your assistant check the preview log and fix the problem." : "Restart the preview to see your site again."}</p>
                   {noNode && <p className="danger">Node.js isn't on this Mac, so the site can't be served. Install the LTS version from nodejs.org, then try again.</p>}
-                  <details><summary>Technical details</summary><p>Preview log</p><div className="log">{devLog.slice(-14).join("\n") || dev.command}</div></details>
+                  {developerMode && <details><summary>Technical details</summary><p>Preview log</p><div className="log">{devLog.slice(-14).join("\n") || dev.command}</div></details>}
                   <div style={{ display: "flex", gap: 8 }}>
                     <button className="btn primary" onClick={() => void restartDev(site.id)}>Try again</button>
                     <button className="btn" disabled={siteBusy} onClick={() => void fixPreview(site.id, `the dev command \`${dev.command || site.dev}\` ${dev.status === "error" ? "does not start" : "stopped on its own"}`)}>Fix automatically</button>
@@ -245,7 +243,7 @@ export function Preview() {
               ) : (
                 <>
                   <h3 style={{ display: "flex", alignItems: "center", gap: 10 }}><span className="spinner" />Starting your preview…</h3>
-                  {showLog && <details><summary>Technical details</summary><div className="log">{devLog.slice(-8).join("\n") || dev?.command || site.dev}</div></details>}
+                  {developerMode && <details><summary>Technical details</summary><div className="log">{devLog.slice(-8).join("\n") || dev?.command || site.dev}</div></details>}
                   {!dev && <div><button className="btn primary" onClick={() => void startDev(site.id)}>Start</button></div>}
                 </>
               )}
@@ -256,7 +254,7 @@ export function Preview() {
           </div>
         )}
       </div>
-      {showLog && devLogOpen && <div className="devlog">{devLog.length ? devLog.join("\n") : "No output yet."}</div>}
+      {developerMode && devLogOpen && <div className="devlog">{devLog.length ? devLog.join("\n") : "No output yet."}</div>}
     </section>
   );
 }
@@ -282,8 +280,8 @@ function PagePill({ path, navigate }: { path: string; navigate: (path: string) =
   );
 }
 
-function PreviewMenu({ ready, isMock, notes, reload, showLog }: {
-  ready: boolean; isMock: boolean; notes: Annotation[]; reload: () => void; showLog: boolean;
+function PreviewMenu({ ready, isMock, notes, reload, developerMode }: {
+  ready: boolean; isMock: boolean; notes: Annotation[]; reload: () => void; developerMode: boolean;
 }) {
   const full = useStore((s) => s.previewFull);
   const setPreviewFull = useStore((s) => s.setPreviewFull);
@@ -292,11 +290,6 @@ function PreviewMenu({ ready, isMock, notes, reload, showLog }: {
   const openRules = useStore((s) => s.openRules);
   const devLogOpen = useStore((s) => s.devLogOpen);
   const toggleDevLog = useStore((s) => s.toggleDevLog);
-  const showReload = useShown("reload");
-  const showBrowser = useShown("openBrowser");
-  const showFull = useShown("fullWidth");
-  const showScreenshot = useShown("screenshot");
-  const showStatus = useShown("devStatus");
   const pending = notes.filter((note) => note.status === "pending").length;
   const [open, setOpen] = useState(false);
   const [panel, setPanel] = useState<ReviewPanel | null>(null);
@@ -368,25 +361,27 @@ function PreviewMenu({ ready, isMock, notes, reload, showLog }: {
         const next = items.indexOf(e.target as HTMLButtonElement) + (e.key === "ArrowDown" ? 1 : -1);
         items[(next + items.length) % items.length]?.focus();
       }}>
-      {showReload && <button disabled={!ready} onClick={reload}><Reload />Reload preview<kbd>⌘R</kbd></button>}
-      {showBrowser && <button disabled={!ready || isMock} onClick={() => void openInBrowser()}><External />Open in browser</button>}
-      {showFull && <button onClick={() => setPreviewFull(!full)}>{full ? <Collapse /> : <Expand />}{full ? "Exit full-width preview" : "Full-width preview"}<kbd>⌘\</kbd></button>}
-      {showScreenshot && <button disabled={!ready} onClick={attachScreenshot}><Camera />Attach screenshot</button>}
-      {(showReload || showBrowser || showFull || showScreenshot) && <hr />}
+      <button disabled={!ready} onClick={reload}><Reload />Reload preview<kbd>⌘R</kbd></button>
+      <button disabled={!ready || isMock} onClick={() => void openInBrowser()}><External />Open in browser</button>
+      <button onClick={() => setPreviewFull(!full)}>{full ? <Collapse /> : <Expand />}{full ? "Exit full-width preview" : "Full-width preview"}<kbd>⌘\</kbd></button>
+      <button disabled={!ready} onClick={attachScreenshot}><Camera />Attach screenshot</button>
+      <hr />
       <button onClick={() => setPanel("notes")}><Bubble />Review notes{pending > 0 && <span>{pending} open</span>}</button>
       <button onClick={() => setPanel("summary")}><Doc />Copy summary for client</button>
       <hr />
       <button onClick={() => void openRules()}><Book />Site instructions</button>
       <button id="visibility-trigger" onClick={() => setPanel("audit")}><Signal />Search &amp; AI readiness</button>
-      {(showLog || showStatus) && <hr />}
-      {showLog && <button aria-pressed={devLogOpen} onClick={toggleDevLog}><Terminal />Preview log</button>}
-      {showStatus && <DevChip />}
+      {developerMode && <>
+        <hr />
+        <button aria-pressed={devLogOpen} onClick={toggleDevLog}><Terminal />Preview log</button>
+        <DevChip />
+      </>}
     </div>
     {panel && <ReviewDialog panel={panel} notes={notes} ready={ready} close={() => setPanel(null)} />}
   </>;
 }
 
-function PortTakenNote({ problem, otherSite, log }: { problem: DevProblem; otherSite?: string; log: string }) {
+function PortTakenNote({ problem, otherSite, log }: { problem: DevProblem; otherSite?: string; log: string | null }) {
   const h = problem.holder;
   const folder = h?.cwd?.replace(/^\/Users\/[^/]+/, "~");
   return <>
@@ -397,8 +392,7 @@ function PortTakenNote({ problem, otherSite, log }: { problem: DevProblem; other
       <summary>Technical details</summary>
       <p>Port {problem.port}{h && <> · {h.name} (pid {h.pid})</>}{folder && <> · <code>{folder}</code></>}</p>
       <p>Use <code>{"{port}"}</code> in the dev command to let Supasito choose a free port.</p>
-      <p>Preview log</p>
-      <div className="log">{log}</div>
+      {log && <><p>Preview log</p><div className="log">{log}</div></>}
     </details>
   </>;
 }

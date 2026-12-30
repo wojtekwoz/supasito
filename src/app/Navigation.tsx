@@ -4,7 +4,7 @@ import { Book, Check, Chevron, Code, Columns, Expand, Folder, Gear, Globe, More,
 import { cx } from "../util";
 import { siteBusy, useStore } from "./store";
 import { FEATURE_BOARD } from "../features";
-import { newConversation, useShown } from "./ui";
+import { newConversation, useDeveloperMode } from "./ui";
 
 // Keep the numeric shortcuts stable as sites are opened. Only starring or changing the library moves them.
 function orderedSites(sites: Site[]) {
@@ -237,8 +237,7 @@ function Navigator({ mode, show, trigger }: { mode: Mode; show: (mode: Mode | nu
 }
 
 function SiteActions({ site, current, close, back }: { site: Site; current: boolean; close: () => void; back: () => void }) {
-  const advanced = useShown("devLog");
-  const showEditor = useShown("siteTools") && advanced;
+  const developerMode = useDeveloperMode();
   const [name, setName] = useState<string | null>(null);
   const st = useStore.getState();
   return <div className="nav-actions">
@@ -259,7 +258,7 @@ function SiteActions({ site, current, close, back }: { site: Site; current: bool
         if (useStore.getState().currentSiteId === site.id) void st.openRules();
       }}><Book />Site instructions</button>
       <button className="row" onClick={() => { close(); void st.revealSite(site.id); }}><Folder />Open folder in Finder</button>
-      {showEditor && <button className="row" onClick={() => { close(); void st.openSiteInEditor(site.id); }}><Code />Open in editor</button>}
+      {developerMode && <button className="row" onClick={() => { close(); void st.openSiteInEditor(site.id); }}><Code />Open in editor</button>}
       <button className="row" onClick={() => { void st.favoriteSite(site.id, !site.favorite); back(); }}><Star filled={site.favorite} />{site.favorite ? "Unstar" : "Star site"}</button>
       <button className="row remove" onClick={() => { close(); st.askRemoveSite(site.id); }}><Trash />Remove…</button>
     </>}

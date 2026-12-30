@@ -7,7 +7,7 @@ import { Branch, Check, Chevron, Folder, Plus, Shield, Sparkle, X } from "../ui/
 import { Checklist, nodeTooOld } from "./Checklist";
 import { PlanRows } from "./Usage";
 import { EFFORT_HINTS, baseModel, effortsFor, hasLongContext, isCodexModel, isEffort } from "../models";
-import { UI_GROUPS } from "./ui";
+import { setDeveloperMode, useDeveloperMode } from "./ui";
 import { cx } from "../util";
 import { confirmAction, openExternal } from "../backend";
 import { looksLikeAddress, webLinkOf } from "../repo";
@@ -32,6 +32,14 @@ function cloneErrorText(e: CloneError): { title: string; body: string } {
 const aboutSize = (kb?: number | null) => (kb == null ? null : kb < 1024 ? "under 1 MB" : `about ${Math.round(kb / 1024)} MB`);
 const slugify = (name: string) => name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 
+function AddDetails({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <button className="details-btn" aria-expanded={open} onClick={() => setOpen(!open)}><Chevron className="glyph" />Details</button>
+    {open && children}
+  </>;
+}
+
 /** New site and Add a site from GitHub share one field (PLAN §8e): a name starts from the starter, a pasted link clones. */
 export function AddSiteDialog() {
   const a = useStore((s) => s.addSite);
@@ -48,11 +56,9 @@ export function AddSiteDialog() {
   const startSignIn = useStore((s) => s.startGithubSignIn);
   const continueSignIn = useStore((s) => s.continueGithubSignIn);
   const cancelSignIn = useStore((s) => s.cancelGithubSignIn);
-  const [details, setDetails] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (!a.open) return;
-    setDetails(false);
     requestAnimationFrame(() => { const i = inputRef.current; if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } });
   }, [a.open]);
   if (!a.open) return null;
@@ -76,19 +82,18 @@ export function AddSiteDialog() {
 
   const badge = repo?.ssh ? <span className="add-badge">SSH link</span> : info?.private === false ? <span className="add-badge">Public</span> : null;
   const repoLine = repo && <div className="add-line"><Branch className="glyph" /><span className="grow add-name">{repo.owner} / <b>{repo.repo}</b></span>{badge}</div>;
-  const folderLine = a.firstFolder ? (
-    <div className="add-where">
-      <div className="add-line"><Folder className="glyph" /><span className="grow">{a.folder ? <>Your sites will live in <b className="mono">{tilde(a.folder)}</b></> : "Choose where your sites will live"}</span><button className="link-btn" onClick={() => void chooseFolder()}>{a.folder ? "Change…" : "Choose…"}</button></div>
-      <p>Supasito asks this once. New sites go there too.</p>
-    </div>
+  const folderLine = a.folder ? (
+    <AddDetails>
+      <div className="add-line"><Folder className="glyph" /><span className="grow mono" title={target}>{tilde(target)}</span><button className="link-btn" onClick={() => void chooseFolder()}>Change…</button></div>
+      {a.firstFolder && <span className="add-note">Supasito will also use this location for future sites.</span>}
+    </AddDetails>
   ) : (
-    <div className="add-line muted"><Folder className="glyph" /><span className="grow mono" title={target}>{tilde(target)}</span><button className="link-btn" onClick={() => void chooseFolder()}>Change</button></div>
+    <button className="link-btn" onClick={() => void chooseFolder()}>Choose where to save your site…</button>
   );
   const detailsBlock = a.log.length > 0 && (
-    <>
-      <button className="details-btn" aria-expanded={details} onClick={() => setDetails(!details)}><Chevron className="glyph" /> Details</button>
-      {details && <div className="log" ref={(el) => { if (el) el.scrollTop = el.scrollHeight; }}>{a.log.slice(-200).join("\n")}</div>}
-    </>
+    <AddDetails>
+      <div className="log" ref={(el) => { if (el) el.scrollTop = el.scrollHeight; }}>{a.log.slice(-200).join("\n")}</div>
+    </AddDetails>
   );
 
   let body: ReactNode = null;
@@ -97,15 +102,15 @@ export function AddSiteDialog() {
   let cancel: { label: string; run: () => void; disabled?: boolean } = { label: "Cancel", run: close };
   switch (mode) {
     case "empty":
-      body = <p>A name creates a new site from the starter. A GitHub link downloads an existing site.</p>;
+      body = <p>Enter a name to start a new site, or paste a GitHub link to open an existing one.</p>;
       break;
     case "address":
       body = <div className="add-line warn">That link isn't a repository. Paste the address of the repository's main page, like github.com/owner/name.</div>;
       break;
     case "name":
       body = <>
-        <div className="add-line"><Sparkle className="glyph" /><span>Starts a fresh site from Supasito's starter. Describe it in your first message.</span></div>
-        {noNode && <div className="add-line warn">New sites need a recent Node.js. The checklist on the welcome screen says how to get it.</div>}
+        <p>Describe your new site in your first message.</p>
+        {noNode && <Checklist only="node" />}
         {folderLine}
         {a.message && <div className="err">{a.message}</div>}
       </>;
@@ -121,7 +126,7 @@ export function AddSiteDialog() {
           {repo!.fromCommand && <div className="add-sub"><Check className="glyph" /><span>Read from the command you copied</span></div>}
         </div>
         <div className="add-line muted"><Shield className="glyph" /><span>Supasito will run this project's code on your Mac.</span></div>
-        {noGit ? <Checklist compact /> : folderLine}
+        {noGit ? <Checklist only="git" /> : folderLine}
         {a.note && <div className="add-note">{a.note}</div>}
       </>;
       // only the local check gates the button (milliseconds); GitHub's details may still be on their way
@@ -130,7 +135,13 @@ export function AddSiteDialog() {
     case "exists":
       {
         const conv = a.lookup?.existingConversations ?? 0;
-        body = <div className="add-found"><Check className="glyph" /><div><b>You already have this one.</b><span>{existing ? <>{existing.name}, in <span className="mono">{tilde(existing.path)}</span></> : <>In <span className="mono">{tilde(a.lookup?.existingPath)}</span></>}{conv ? `, with ${conv} earlier conversation${conv === 1 ? "" : "s"}` : ""}. Opening it keeps its history.</span></div></div>;
+        body = <>
+          <div className="add-found"><Check className="glyph" /><div>
+            <b>{existing ? `You already have ${existing.name}.` : "You already have this site."}</b>
+            <span>Opening it keeps {conv ? `your ${conv} earlier conversation${conv === 1 ? "" : "s"}` : "its history"}.</span>
+          </div></div>
+          <AddDetails><div className="add-line"><Folder className="glyph" /><span className="mono">{tilde(existing?.path ?? a.lookup?.existingPath)}</span></div></AddDetails>
+        </>;
       }
       primary = { label: "Open it", run: () => void openExisting() };
       secondary = { label: "Download another copy", run: () => void cloneSite(undefined, true) };
@@ -141,7 +152,7 @@ export function AddSiteDialog() {
       body = <>
         {repoLine}
         <div className="add-err"><b>{text.title}</b><span>{text.body}</span></div>
-        {e.kind === "nogit" && <Checklist compact />}
+        {e.kind === "nogit" && <Checklist only="git" />}
         {detailsBlock}
       </>;
       const retry = { label: "Try again", run: () => void cloneSite() };
@@ -164,7 +175,7 @@ export function AddSiteDialog() {
             {s.stage === "waiting" && <div className="add-line muted"><span className="spinner" /><span>Waiting for you to approve on GitHub…</span></div>}
           </>}
           {s.error && <div className="err">{s.error}</div>}
-          <p className="small">Supasito keeps no password. Your Mac's Keychain remembers the sign-in, so publishing to GitHub works too.</p>
+          <AddDetails><p className="small">Your Mac’s Keychain remembers your GitHub sign-in for publishing. Supasito doesn’t store your password.</p></AddDetails>
         </div>
       </>;
       cancel = { label: s.stage === "waiting" ? "Cancel" : "Back", run: cancelSignIn };
@@ -208,7 +219,7 @@ export function AddSiteDialog() {
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && primary.run && !primary.disabled) { e.preventDefault(); primary.run(); } }} />
         </div>
-        <div className="add-body">{body}</div>
+        <div key={mode} className="add-body">{body}</div>
         <div className="foot">
           <button className="btn ghost" disabled={cancel.disabled} onClick={cancel.run}>{cancel.label}</button>
           {secondary && <button className="btn ghost" onClick={secondary.run}>{secondary.label}</button>}
@@ -482,7 +493,7 @@ function MemoryEditor() {
   const [fields, setFields] = useState(() => readMemory(r.text));
   const content = raw ? text : writeMemory(text, fields);
   const closeRules = async () => {
-    if (!r.saving && (content === r.text || await confirmAction("Discard your changes?", "Your edits to site memory haven’t been saved.", "Discard changes"))) dismiss();
+    if (!r.saving && (content === r.text || await confirmAction("Discard your changes?", "Your edits to the site instructions haven’t been saved.", "Discard changes"))) dismiss();
   };
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
@@ -500,17 +511,17 @@ function MemoryEditor() {
   };
   return (
     <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !r.saving) closeRules(); }}>
-      <div className="modal memory-dialog" ref={dialogFocus} role="dialog" aria-modal="true" aria-label="Site memory" onKeyDown={(e) => {
+      <div className="modal memory-dialog" ref={dialogFocus} role="dialog" aria-modal="true" aria-label="Site instructions" onKeyDown={(e) => {
         if ((e.metaKey || e.ctrlKey) && e.key === "s") { e.preventDefault(); if (!disabled) void saveRules(content); }
       }}>
-        <h2>Site memory <span>{site?.name}</span></h2>
-        <p>Instructions for your assistant go in <code>CLAUDE.md</code> in this site’s folder. Leave out passwords and private details.</p>
+        <h2>Site instructions <span>{site?.name}</span></h2>
+        <p>Tell your assistant what to keep in mind for this site. Leave out passwords and private details.</p>
         <div className="tabs">
           <button className={!raw ? "on" : ""} aria-pressed={!raw} onClick={() => toggle(false)}>Guided</button>
-          <button className={raw ? "on" : ""} aria-pressed={raw} onClick={() => toggle(true)}>Advanced (Markdown)</button>
+          <button className={raw ? "on" : ""} aria-pressed={raw} onClick={() => toggle(true)}>Edit as text</button>
         </div>
-        {r.loading ? <div className="log" role="status">Loading site memory…</div> : !r.readFailed && (raw ? (
-          <textarea aria-label="Advanced (Markdown)" className="rules" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />
+        {r.loading ? <div className="log" role="status">Loading instructions…</div> : !r.readFailed && (raw ? (
+          <textarea aria-label="Edit as text" className="rules" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />
         ) : memoryFields.map(([name, hint], i) => (
           <label key={name}>{["Business and services", "Brand voice", "Design and layout", "AI visibility"][i]}
             <textarea className="text-input" rows={2} placeholder={hint} value={fields[i] ?? ""}
@@ -521,7 +532,7 @@ function MemoryEditor() {
         <div className="foot">
           <button className="btn ghost" disabled={r.saving} onClick={() => void closeRules()}>Cancel</button>
           {r.readFailed ? <button className="btn primary" onClick={() => void useStore.getState().openRules()}>Try again</button> :
-            <button className="btn primary" title="Save site memory (⌘S)" aria-keyshortcuts="Meta+s" disabled={disabled} onClick={() => void saveRules(content)}>{r.saving ? "Saving…" : "Save memory"}</button>}
+            <button className="btn primary" title="Save site instructions (⌘S)" aria-keyshortcuts="Meta+s" disabled={disabled} onClick={() => void saveRules(content)}>{r.saving ? "Saving…" : "Save instructions"}</button>}
         </div>
       </div>
     </div>
@@ -559,34 +570,34 @@ const FEEDBACK_EMAIL = "yo@wozu.co";
 // mailto: to the default mail app (a plain anchor opens nothing in the Tauri webview).
 const FEEDBACK_MAILTO = `mailto:${FEEDBACK_EMAIL}?subject=${encodeURIComponent("Supasito feedback")}`;
 
-// A stable empty list: a selector that returned a fresh `[]` each render would keep zustand re-rendering.
-const NO_HIDDEN: string[] = [];
-
 export function SettingsDialog() {
   const open = useStore((s) => s.settingsOpen);
+  return open ? <SettingsForm /> : null;
+}
+
+function SettingsForm() {
   const setOpen = useStore((s) => s.setSettingsOpen);
   const settings = useStore((s) => s.settings);
   const save = useStore((s) => s.saveSettings);
   const planUsage = useStore((s) => s.planUsage);
   const defaults = useStore((s) => s.tools?.claude.defaults ?? null);
-  const hidden = useStore((s) => s.settings.hidden) ?? NO_HIDDEN;
-  const setHidden = useStore((s) => s.setHidden);
-  const [tab, setTab] = useState<"claude" | "interface" | "updates" | "feedback">("claude");
+  const developerMode = useDeveloperMode();
+  const [tab, setTab] = useState<"General" | "Advanced">("General");
   const version = useStore((s) => s.version);
   const update = useStore((s) => s.update);
   const updateBusy = useStore((s) => s.updateBusy);
   const updateProgress = useStore((s) => s.updateProgress);
   const checkUpdate = useStore((s) => s.checkUpdate);
   const installUpdate = useStore((s) => s.installUpdate);
-  const [form, setForm] = useState({ claudePath: "", model: "", permissionMode: "acceptEdits", effort: "", fastMode: false });
-  const [customModel, setCustomModel] = useState(false);
   const models = useStore((s) => s.models);
-  useEffect(() => {
-    if (!open) return;
-    setForm({ claudePath: settings.claudePath ?? "", model: settings.model ?? "", permissionMode: settings.permissionMode ?? "acceptEdits", effort: settings.effort ?? "", fastMode: !!settings.fastMode });
-    setCustomModel(!!settings.model && !models.some((m) => m.value === baseModel(settings.model ?? "")));
-  }, [open, settings, models]);
-  if (!open) return null;
+  // Start a draft once per opening. Refreshing models or toggling Developer mode must not reset it.
+  const [initial] = useState(() => ({
+    claudePath: settings.claudePath ?? "", model: settings.model ?? "", permissionMode: settings.permissionMode ?? "acceptEdits",
+    effort: settings.effort ?? "", fastMode: !!settings.fastMode,
+  }));
+  const [form, setForm] = useState(initial);
+  const [customModel, setCustomModel] = useState(false);
+  const changed = (Object.keys(initial) as (keyof typeof initial)[]).some((key) => form[key] !== initial[key]);
   const base = baseModel(form.model);
   const oneM = hasLongContext(form.model);
   const known = models.some((m) => m.value === base);
@@ -611,114 +622,94 @@ export function SettingsDialog() {
           tabs[next].focus();
           tabs[next].click();
         }}>
-          <button role="tab" tabIndex={tab === "claude" ? 0 : -1} aria-selected={tab === "claude"} className={cx(tab === "claude" && "on")} onClick={() => setTab("claude")}>Assistants</button>
-          <button role="tab" tabIndex={tab === "interface" ? 0 : -1} aria-selected={tab === "interface"} className={cx(tab === "interface" && "on")} onClick={() => setTab("interface")}>Interface</button>
-          <button role="tab" tabIndex={tab === "updates" ? 0 : -1} aria-selected={tab === "updates"} className={cx(tab === "updates" && "on")} onClick={() => setTab("updates")}>Updates{update ? " ·" : ""}</button>
-          <button role="tab" tabIndex={tab === "feedback" ? 0 : -1} aria-selected={tab === "feedback"} className={cx(tab === "feedback" && "on")} onClick={() => setTab("feedback")}>Feedback</button>
+          {(["General", "Advanced"] as const).map((name) => (
+            <button key={name} role="tab" id={`tab-${name}`} aria-controls="settings-panel" tabIndex={tab === name ? 0 : -1}
+              aria-selected={tab === name} className={tab === name ? "on" : ""} onClick={() => setTab(name)}>{name}</button>
+          ))}
         </div>
-        {tab === "feedback" && (
-          <>
-            <p style={{ margin: 0, color: "var(--ink-2)", fontSize: 12.5 }}>Something broken, missing, or in the way? Tell me.</p>
-            <div className="foot" style={{ justifyContent: "flex-start" }}>
-              <button className="btn primary" onClick={() => void openExternal(FEEDBACK_MAILTO)}>Send feedback</button>
-            </div>
-          </>
-        )}
-        {tab === "updates" && (
-          <>
-            <div className="row2"><label>This copy</label><div style={{ fontSize: 13 }}>Supasito {version || "—"}</div></div>
-            <div className="row2"><label>Newer version</label>
-              <div style={{ display: "grid", gap: 8, justifyItems: "start" }}>
+        <div role="tabpanel" id="settings-panel" aria-labelledby={`tab-${tab}`}>
+          {tab === "General" ? <>
+            <section className="settings-section">
+              <Checklist only="assistant" />
+            </section>
+            <section className="settings-section">
+              <h3>Updates</h3>
+              <div className="settings-line">
+                <span>Supasito {version || "—"}</span>
                 {update ? (
-                  <>
-                    <div style={{ fontSize: 13 }}>Supasito {update.version} is out.</div>
-                    {update.notes && <p style={{ margin: 0, color: "var(--ink-2)", fontSize: 12.5, whiteSpace: "pre-wrap" }}>{update.notes}</p>}
-                    <button className="btn primary" disabled={!!updateBusy} onClick={() => void installUpdate()}>
-                      {updateBusy === "installing" ? (updateProgress === null ? "Downloading…" : `Downloading ${Math.round(updateProgress * 100)}%`) : `Update to ${update.version} and restart`}
-                    </button>
-                  </>
+                  <button className="btn sm primary" disabled={!!updateBusy} onClick={() => void installUpdate()}>
+                    {updateBusy === "installing" ? (updateProgress === null ? "Downloading…" : `Downloading ${Math.round(updateProgress * 100)}%`) : `Update to ${update.version} and restart`}
+                  </button>
                 ) : (
-                  <>
-                    <div style={{ fontSize: 13, color: "var(--ink-2)" }}>Nothing newer found.</div>
-                    <button className="btn" disabled={!!updateBusy} onClick={() => void checkUpdate(true)}>{updateBusy === "checking" ? "Checking…" : "Check now"}</button>
-                  </>
+                  <button className="btn sm" disabled={!!updateBusy} onClick={() => void checkUpdate(true)}>{updateBusy === "checking" ? "Checking…" : "Check now"}</button>
                 )}
               </div>
-            </div>
-            <div className="row2"><label>Automatically</label>
-              <div style={{ display: "grid", gap: 4 }}>
-                <label className="opt-row"><input type="checkbox" checked={settings.updatesEnabled !== false} onChange={(e) => void save({ updatesEnabled: e.target.checked })} /> Check for a new version once a day (the same request also refreshes the Claude model list)</label>
-                <p style={{ margin: 0, color: "var(--ink-3)", fontSize: 12 }}>
-                  That request is the only thing Supasito sends anywhere on its own. It asks supasito.com, and GitHub if that is unreachable, whether a version newer than this one exists; it carries the version, macOS and the chip this app was built for, and nothing else — no account, no identifier, no record of what you build. Your requests to Claude go from your own Claude Code, as they always did.
-                </p>
+              {update?.notes && <p className="settings-hint update-notes">{update.notes}</p>}
+              <label className="opt-row"><input type="checkbox" checked={settings.updatesEnabled !== false} onChange={(e) => void save({ updatesEnabled: e.target.checked })} /> Check for updates daily</label>
+              <p className="settings-hint">Checks also refresh Claude models and send only the app version, platform and chip type.</p>
+            </section>
+            <section className="settings-section">
+              <div className="settings-line">
+                <h3>Feedback</h3>
+                <button className="btn sm" onClick={() => void openExternal(FEEDBACK_MAILTO)}>Send feedback</button>
               </div>
+            </section>
+          </> : <>
+            <div className="settings-section">
+              <label className="opt-row developer-mode"><input type="checkbox" checked={developerMode} onChange={(e) => void setDeveloperMode(e.target.checked)} /> Developer mode</label>
+              <p className="settings-hint">Immediately show model controls, usage, assistant steps, commands and preview logs.</p>
             </div>
-            <div className="foot"><button className="btn primary" onClick={() => setOpen(false)}>Done</button></div>
-          </>
-        )}
-        {tab === "interface" && (
-          <>
-            <p style={{ margin: 0, color: "var(--ink-2)", fontSize: 12.5 }}>Untick what you don't use. Changes apply right away and stay until you tick them back; keyboard shortcuts keep working.</p>
-            {UI_GROUPS.map((g) => (
-              <div className="row2" style={{ alignItems: "start" }} key={g.label}>
-                <label style={{ paddingTop: 2 }}>{g.label}</label>
-                <div style={{ display: "grid", gap: 6 }}>
-                  {g.items.map((it) => (
-                    <label className="opt-row" key={it.key}>
-                      <input type="checkbox" checked={!hidden.includes(it.key)} onChange={(e) => void setHidden(e.target.checked ? hidden.filter((k) => k !== it.key) : [...hidden, it.key])} /> {it.label}
-                    </label>
-                  ))}
+            <div className="settings-section">
+              <h3>New conversations</h3>
+              <div className="row2"><label htmlFor="settings-model">Model</label>
+                <div className="settings-options">
+                  <select id="settings-model" className="text-input" value={custom ? "custom" : known ? base : ""} onChange={(e) => pickModel(e.target.value)}>
+                    <option value="">Your Claude Code default{defaults?.model ? ` · ${defaults.model}` : ""}</option>
+                    {models.map((m) => <option key={m.value} value={m.value}>{m.label} · {m.value} · {m.hint}</option>)}
+                    <option value="custom">Custom model name or alias…</option>
+                  </select>
+                  {custom && <input className="text-input" aria-label="Custom model" placeholder="e.g. claude-sonnet-5, opus[1m], opusplan" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value.trim() })} />}
+                  {known && !custom && !isCodexModel(base) && <label className="opt-row"><input type="checkbox" checked={oneM} onChange={(e) => setForm({ ...form, model: base + (e.target.checked ? "[1m]" : "") })} /> Use a 1M-token context window if your plan supports it</label>}
                 </div>
               </div>
-            ))}
-            <div className="foot">
-              {hidden.length > 0 && <button className="btn ghost" style={{ marginRight: "auto" }} onClick={() => { if (confirm(`Tick all ${hidden.length === 1 ? "one box" : hidden.length + " boxes"} you have unticked and show everything?`)) void setHidden([]); }}>Show everything</button>}
-              <button className="btn primary" onClick={() => setOpen(false)}>Done</button>
+              <div className="row2"><label htmlFor="settings-effort">Effort</label>
+                <select id="settings-effort" className="text-input" value={form.effort} onChange={(e) => setForm({ ...form, effort: e.target.value })}>
+                  <option value="">Your Claude Code default{defaults?.effort ? ` · ${defaults.effort}` : ""}</option>
+                  {efforts.map((l) => <option key={l} value={l}>{l}{isEffort(l) ? ` · ${EFFORT_HINTS[l]}` : ""}</option>)}
+                  {form.effort && !efforts.includes(form.effort) && <option value={form.effort}>{form.effort} · not offered by this model</option>}
+                </select>
+              </div>
+              <div className="row2 fast-row"><label htmlFor="settings-fast">Fast mode</label>
+                <div className="settings-options">
+                  <label className="opt-row"><input id="settings-fast" type="checkbox" checked={form.fastMode} onChange={(e) => setForm({ ...form, fastMode: e.target.checked })} /> Faster output where the model offers it</label>
+                  <p className="settings-hint">Uses more of your plan. Opus 5 and 4.8 can run up to 2.5× faster at about twice the cost. Codex calls this priority.</p>
+                </div>
+              </div>
+              <div className="row2"><label htmlFor="settings-permissionMode">Permissions</label>
+                <select id="settings-permissionMode" className="text-input" value={form.permissionMode} onChange={(e) => setForm({ ...form, permissionMode: e.target.value })}>
+                  <option value="acceptEdits">Edit files freely, ask before commands (recommended)</option>
+                  <option value="default">Ask before edits and commands</option>
+                  <option value="auto">Auto: a classifier reviews actions</option>
+                  <option value="bypassPermissions">Never ask (dangerous)</option>
+                </select>
+              </div>
             </div>
-          </>
-        )}
-        {tab === "claude" && <>
-        <div className="row2 setup-row"><label>On this Mac</label><Checklist compact /></div>
-        <div className="row2"><label htmlFor="settings-claudePath">Claude path</label><input id="settings-claudePath" className="text-input" placeholder="Leave empty to find claude on your PATH" value={form.claudePath} onChange={(e) => setForm({ ...form, claudePath: e.target.value })} /></div>
-        <div className="row2"><label htmlFor="settings-model">Model</label>
-          <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 6 }}>
-            <select id="settings-model" className="text-input" value={custom ? "custom" : known ? base : ""} onChange={(e) => pickModel(e.target.value)}>
-              <option value="">Your Claude Code default{defaults?.model ? ` · ${defaults.model}` : ""}</option>
-              {models.map((m) => <option key={m.value} value={m.value}>{m.label} · {m.value} · {m.hint}</option>)}
-              <option value="custom">Custom model name or alias…</option>
-            </select>
-            {custom && <input className="text-input" placeholder="e.g. claude-sonnet-5, opus[1m], opusplan" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value.trim() })} />}
-            {known && !custom && !isCodexModel(base) && <label className="opt-row"><input type="checkbox" checked={oneM} onChange={(e) => setForm({ ...form, model: base + (e.target.checked ? "[1m]" : "") })} /> 1M-token context window (<code>[1m]</code>; needs a plan that includes it)</label>}
-          </div>
+            <div className="settings-section">
+              <div className="row2"><label htmlFor="settings-claudePath">Claude path</label>
+                <input id="settings-claudePath" className="text-input" placeholder="Find Claude Code automatically" value={form.claudePath} onChange={(e) => setForm({ ...form, claudePath: e.target.value })} />
+              </div>
+              <div className="row2 plan"><h3>Plan usage</h3>
+                <PlanRows provider={planUsage?.provider} windows={planUsage?.windows ?? []} at={planUsage?.at ?? null} />
+              </div>
+            </div>
+          </>}
         </div>
-        <div className="row2"><label htmlFor="settings-effort">Effort</label>
-          <select id="settings-effort" className="text-input" value={form.effort} onChange={(e) => setForm({ ...form, effort: e.target.value })}>
-            <option value="">Your Claude Code default{defaults?.effort ? ` · ${defaults.effort}` : ""}</option>
-            {efforts.map((l) => <option key={l} value={l}>{l}{isEffort(l) ? ` · ${EFFORT_HINTS[l]}` : ""}</option>)}
-            {form.effort && !efforts.includes(form.effort) && <option value={form.effort}>{form.effort} · not offered by this model</option>}
-          </select>
-        </div>
-        <div className="row2 fast-row"><label>Fast mode</label>
-          <div style={{ display: "grid", gap: 4 }}>
-            <label className="opt-row"><input type="checkbox" checked={form.fastMode} onChange={(e) => setForm({ ...form, fastMode: e.target.checked })} /> Faster output where the model offers it</label>
-            <p className="settings-hint">Uses more of your plan. Opus 5 and 4.8 can run up to 2.5× faster at about twice the cost. Codex calls this priority.</p>
-          </div>
-        </div>
-        <div className="row2"><label htmlFor="settings-permissionMode">Permissions</label>
-          <select id="settings-permissionMode" className="text-input" value={form.permissionMode} onChange={(e) => setForm({ ...form, permissionMode: e.target.value })}>
-            <option value="acceptEdits">Edit files freely, ask before commands (recommended)</option>
-            <option value="default">Ask before edits and commands</option>
-            <option value="auto">Auto: a classifier reviews actions</option>
-            <option value="bypassPermissions">Never ask (dangerous)</option>
-          </select>
-        </div>
-        <p className="settings-hint">These defaults apply to new conversations. Turn on the model controls in Interface to adjust a single conversation.</p>
-        <div className="row2" style={{ alignItems: "start" }}><label style={{ paddingTop: 2 }}>Plan usage</label><PlanRows provider={planUsage?.provider} windows={planUsage?.windows ?? []} at={planUsage?.at ?? null} /></div>
         <div className="foot">
-          <button className="btn ghost" onClick={() => setOpen(false)}>Cancel</button>
-          <button className="btn primary" onClick={() => { void save(form).then(() => setOpen(false)); }}>Save</button>
+          {changed ? <>
+            <button className="btn ghost" onClick={() => setOpen(false)}>Cancel</button>
+            <button className="btn primary" onClick={() => void save(form).then(() => setOpen(false))}>Save</button>
+          </> : <button className="btn primary" onClick={() => setOpen(false)}>Done</button>}
         </div>
-        </>}
       </div>
     </div>
   );

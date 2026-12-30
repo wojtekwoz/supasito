@@ -31,11 +31,11 @@ assert.match(empty, /Not checked/);
 const dev = { siteId: "demo", port: 3000, url: "mock:", status: "ready" as const, command: "pnpm dev" };
 const input = { dev, logs: ["Failed to compile"], viewed: { desktop: true }, notes: annotations, audit, route: "/" };
 const gate = publishChecks(input);
-assert.deepEqual(gate.rows.map((r) => r.tone), ["err", "unknown", "warn", "warn", "err"]);
+assert.deepEqual(gate.rows.map((r) => r.tone), ["err", "warn", "warn"]);
 assert.deepEqual(gate.review.noteIds, ["1", "2"]);
-assert.equal(gate.rows[2].view, undefined, "a broken preview must not offer a review shortcut");
+assert.equal(gate.rows[1].view, undefined, "a broken preview must not offer a review shortcut");
 const nextView = (viewed: { desktop?: boolean; phone?: boolean }) =>
-  publishChecks({ ...input, logs: [], viewed }).rows[2].view;
+  publishChecks({ ...input, logs: [], viewed }).rows[1].view;
 assert.equal(nextView({ desktop: true }), "phone");
 assert.equal(nextView({ phone: true }), "desktop");
 assert.equal(nextView({}), "phone");
@@ -44,8 +44,8 @@ assert.ok(gate.warning && gate.prompt.includes(prompt) && !gate.prompt.includes(
 const ready = publishChecks({ ...input, logs: [...input.logs, "✓ Compiled successfully"], viewed: { desktop: true, phone: true },
   notes: [done], audit: { ...audit, score: 100, status: "ready" } });
 assert.equal(ready.warning, false);
-assert.equal(ready.rows[1].detail, "Not checked locally");
-const blocked = publishChecks({ ...input, logs: [], notes: [], viewed: { desktop: true, phone: true } });
-assert.ok(blocked.warning && !blocked.repairable);
-assert.doesNotMatch(blocked.prompt, /robots|metadata|crawler|JSON-LD/);
+assert.deepEqual(ready.rows.map((r) => r.label), ["Local preview", "Mobile and desktop", "Review notes"]);
+const auditOnly = publishChecks({ ...input, logs: [], notes: [], viewed: { desktop: true, phone: true } });
+assert.ok(!auditOnly.warning && !auditOnly.repairable);
+assert.doesNotMatch(auditOnly.prompt, /robots|metadata|crawler|JSON-LD/);
 console.log("Annotations, approval and publish checks passed");

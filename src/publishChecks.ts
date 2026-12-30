@@ -12,7 +12,7 @@ type Inputs = {
   route: string;
 };
 
-export function publishChecks({ dev, logs, viewed, notes, clientNote, audit, route }: Inputs) {
+export function publishChecks({ dev, logs, viewed, notes, clientNote, route }: Inputs) {
   // A subsequent successful compile clears a previous fatal build error.
   let failed = false;
   for (const line of logs) {
@@ -24,13 +24,22 @@ export function publishChecks({ dev, logs, viewed, notes, clientNote, audit, rou
   const view: keyof Inputs["viewed"] | undefined = !healthy || both ? undefined : viewed.phone ? "desktop" : "phone";
   const pending = notes.filter((a) => a.status === "pending");
   const openNotes = pending.length + (clientNote ? 1 : 0);
+  const previewError = failed || dev?.status === "error";
+  const viewDetail = both ? "Both views checked"
+    : !healthy ? "Check both views when the preview is running"
+    : viewed.desktop ? "You haven't checked the mobile view yet"
+    : viewed.phone ? "You haven't checked the desktop view yet"
+    : "You haven't checked either view yet";
   const rows = [
-    { label: "Local preview", tone: healthy ? "ok" : "err", detail: failed ? "Preview error" : healthy ? "Preview running" : "Preview unavailable" },
-    { label: "Production build", tone: "unknown", detail: "Not checked locally" },
-    { label: "Mobile and desktop", view, tone: both ? "ok" : "warn", detail: both ? "Both viewed" : !healthy ? "Not checked" : viewed.desktop ? "Check mobile" : viewed.phone ? "Check desktop" : "Check both views" },
-    { label: "Review notes", tone: openNotes ? "warn" : "ok", detail: openNotes ? `${openNotes} pending` : "None open" },
-    { label: "AI visibility · optional", tone: audit?.status === "ready" ? "ok" : audit?.status === "not-ready" ? "err" : "warn", detail: audit ? audit.score + "/100" : "Not checked" },
+    { label: "Local preview", tone: healthy ? "ok" : "err", detail: previewError ? "Preview error" : healthy ? "Preview is running" : "Preview unavailable" },
+    { label: "Mobile and desktop", view, tone: both ? "ok" : "warn", detail: viewDetail },
+    { label: "Review notes", tone: openNotes ? "warn" : "ok", detail: openNotes ? `${openNotes} pending` : "No open review notes",
+      message: `${openNotes} open review note${openNotes === 1 ? "" : "s"}` },
   ];
+  const issues = rows.filter((row) => row.tone === "err" || row.tone === "warn");
+  const summary = healthy && !openNotes
+    ? "Preview is running · Everything else looks ready"
+    : rows.filter((row) => row.tone === "ok").map((row) => row.detail).join(" · ");
 
   const prompt = [
     "Prepare this site for review. Do not commit, push or publish.",
@@ -40,5 +49,9 @@ export function publishChecks({ dev, logs, viewed, notes, clientNote, audit, rou
     clientNote && `Client feedback on ${route} · ${clientNote}`,
     "Tell me what changed and what I still need to check in the preview.",
   ].filter(Boolean).join("\n\n");
-  return { rows, warning: rows.some((row) => row.tone === "err" || row.tone === "warn"), repairable: !healthy || !both || openNotes > 0, prompt, review: { readiness: false, checkViews: !both, noteIds: pending.map((a) => a.id) } };
+  return {
+    rows, issues, summary, warning: issues.length > 0,
+    repairable: previewError || openNotes > 0, prompt,
+    review: { readiness: false, checkViews: !both, noteIds: pending.map((a) => a.id) },
+  };
 }

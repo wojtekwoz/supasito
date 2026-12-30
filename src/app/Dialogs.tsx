@@ -3,7 +3,7 @@ import { memoryFields, readMemory, writeMemory } from "../memory";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { siteBusy, useDev, useDevLogOfCurrentSite, useStore } from "./store";
 import { publishChecks } from "../publishChecks";
-import { Branch, Check, Chevron, Folder, Plus, Shield, Sparkle } from "../ui/Icons";
+import { Branch, Check, Chevron, Folder, Plus, Shield, Sparkle, X } from "../ui/Icons";
 import { Checklist, nodeTooOld } from "./Checklist";
 import { PlanRows } from "./Usage";
 import { EFFORT_HINTS, baseModel, effortsFor, hasLongContext, isCodexModel, isEffort } from "../models";
@@ -257,17 +257,23 @@ const presetsFor = (site: { defaultBranch?: string | null } | null) =>
   PRESETS.map((x) => (x.label === "GitHub" ? { ...x, production: `git push origin HEAD:${site?.defaultBranch || "main"}` } : x));
 const isPush = (cmd: string | null | undefined) => /^\s*git\s+push\b/.test(cmd ?? "");
 
-export function Preflight({ gate, checkView }: { gate: ReturnType<typeof publishChecks>; checkView?: (view: "phone" | "desktop") => void }) {
+export function Preflight({ gate, checkView, sampleDetails }: {
+  gate: ReturnType<typeof publishChecks>;
+  checkView?: (view: "phone" | "desktop") => void;
+  sampleDetails?: boolean;
+}) {
   return <div className="preflight">
-    <strong>Before publishing</strong>
-    {gate.rows.map((row) => (
-      <div className="review-check" key={row.label}>
-        <span className={cx("status-dot", row.tone)} />{row.label}
-        {row.view && checkView
-          ? <button className="btn sm" onClick={() => row.view && checkView(row.view)}>{row.view === "phone" ? "Check mobile" : "Check desktop"}</button>
-          : <small>{row.detail}</small>}
+    {gate.issues.map(({ label, tone, message, detail, view }) => (
+      <div className="review-check" key={label}>
+        <span className={cx("status-dot", tone)} />
+        {message ?? detail}
+        {view && checkView && <button className="btn sm" onClick={() => checkView(view)}>{view === "phone" ? "Check mobile" : "Check desktop"}</button>}
       </div>
     ))}
+    {sampleDetails && <div className="review-check">
+      <span className="status-dot warn" />This site still uses example.com. Check the web address and contact email before going live.
+    </div>}
+    {gate.summary && <div className="review-check check-summary"><span className="status-dot ok" />{gate.summary}</div>}
   </div>;
 }
 
@@ -284,7 +290,11 @@ export function PublishDialog() {
   const setPublishOpen = useStore((s) => s.setPublishOpen);
   const site = useStore((s) => s.sites.find((x) => x.id === s.currentSiteId) ?? null);
   const git = useStore((s) => (s.currentSiteId ? s.git[s.currentSiteId] : null));
-  const session = useStore((s) => (s.currentSessionId ? s.transcripts[s.currentSessionId] ?? null : null));
+  const chatTitle = useStore((s) => {
+    const chats = s.currentSiteId ? s.sessions[s.currentSiteId] : undefined;
+    return chats?.find((chat) => chat.id === s.currentSessionId)?.title || chats?.[0]?.title;
+  });
+  const openDiff = useStore((s) => s.openDiff);
   const setPublishCommand = useStore((s) => s.setPublishCommand);
   const runPublish = useStore((s) => s.runPublish);
   const cancelPublish = useStore((s) => s.cancelPublish);
@@ -297,7 +307,6 @@ export function PublishDialog() {
   const [push, setPush] = useState(false);
   const busy = useStore((s) => !!s.currentSiteId && siteBusy(s, s.currentSiteId));
   const [message, setMessage] = useState("");
-  const lastPrompt = session ? [...session.items].reverse().find((i) => i.kind === "user")?.text ?? "" : "";
   useEffect(() => {
     if (!p.open) return;
     setCommit(true);
@@ -306,7 +315,7 @@ export function PublishDialog() {
     setPrev(site?.preview ?? "");
     setTarget("preview");
     setPush(false);
-    setMessage(lastPrompt.split("\n")[0].slice(0, 72) || "Update site");
+    setMessage(chatTitle?.trim().split("\n")[0].slice(0, 72) || "Update site");
   }, [p.open]);
   if (!p.open) return null;
   const gate = publishChecks({ dev, logs, viewed, route, audit, notes: annotations.filter((a) => a.siteId === site?.id) });
@@ -325,15 +334,18 @@ export function PublishDialog() {
   const title = { running: step + "…", editing: "Where do you host your website?", cancelled: "Publish cancelled", done: pushed ? "Synced to GitHub" : p.target === "preview" ? "Preview is up" : "Published", failed: "We couldn't publish your website", ready: "Publish " + (site?.name ?? "") }[phase];
   const cmdFor = (t: "preview" | "production") => (t === "preview" ? site?.preview : site?.publish);
   return (
-    <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !p.running) setPublishOpen(false); }}>
-      <div className="modal publish-dialog" ref={dialogFocus} role="dialog" aria-modal="true" aria-label={title}>
-        <h2 aria-live="polite">{title}</h2>
+    <div className="backdrop publish-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !p.running) setPublishOpen(false); }}>
+      <div className={cx("modal publish-dialog", phase === "ready" && "publish-ready")} ref={dialogFocus} role="dialog" aria-modal="true" aria-label={title}>
+        <div className="publish-header">
+          <h2 aria-live="polite">{title}</h2>
+          {phase === "ready" && <button className="icon-btn" aria-label="Close" onClick={() => setPublishOpen(false)}><X /></button>}
+        </div>
         {phase === "editing" && (
           <>
             <p style={{ margin: 0, color: "var(--ink-2)" }}>Choose a hosting service you’ve already connected to this folder. Use a preset for a safe preview.</p>
             <div className="presets">{presetsFor(site).map((x) => <button key={x.label} className={"btn sm" + (prod === x.production ? " primary" : "")} onClick={() => { setProd(x.production); setPrev(x.preview); }}>{x.label}</button>)}</div>
-            <details><summary>Advanced commands</summary><div className="row2"><label htmlFor="live-command">Live</label><input id="live-command" className="text-input" placeholder="e.g. vercel deploy --prod --yes" value={prod} onChange={(e) => setProd(e.target.value)} /></div>
-            <div className="row2"><label htmlFor="preview-command">Preview</label><input id="preview-command" className="text-input" placeholder="optional, e.g. vercel deploy --yes" value={prev} onChange={(e) => setPrev(e.target.value)} /></div></details>
+            <div className="row2"><label htmlFor="live-command">Live website</label><input id="live-command" className="text-input" placeholder="e.g. vercel deploy --prod --yes" value={prod} onChange={(e) => setProd(e.target.value)} /></div>
+            <div className="row2"><label htmlFor="preview-command">Preview link</label><input id="preview-command" className="text-input" placeholder="optional, e.g. vercel deploy --yes" value={prev} onChange={(e) => setPrev(e.target.value)} /></div>
             <div className="foot">
               <button className="btn ghost" onClick={() => (site?.publish || site?.preview ? setEditing(false) : setPublishOpen(false))}>Cancel</button>
               <button className="btn primary" disabled={!prod.trim() && !prev.trim()} onClick={() => void save()}>Save</button>
@@ -345,40 +357,40 @@ export function PublishDialog() {
             <div className="targets">
               {(["preview", "production"] as const).map((t) => (
                 <button key={t} className={"target" + (target === t && cmdFor(t) ? " on" : "") + (cmdFor(t) ? "" : " off")} aria-pressed={target === t && !!cmdFor(t)} disabled={!cmdFor(t)} onClick={() => setTarget(t)}>
-                  <b>{t === "preview" ? "Preview" : "Live"}{target === t && cmdFor(t) && <Check />}</b>
-                  <span>{t === "preview" ? "Test without changing the live branch." : "Publish for everyone to see."}</span>
+                  <b>{t === "preview" ? "Preview link" : "Live website"}{target === t && cmdFor(t) && <Check />}</b>
+                  <span>{t === "preview" ? "Share a private test link. Your live site stays untouched." : "Publish changes for everyone visiting your site."}</span>
                   {!cmdFor(t) && <span>Not configured</span>}
                 </button>
               ))}
             </div>
-            <details><summary>Advanced commands</summary>
-              <p>Preview · <code>{site?.preview || "Not set"}</code></p>
-              <p>Live · <code>{site?.publish || "Not set"}</code></p>
-              <button className="btn sm" onClick={() => setEditing(true)}>Change commands</button>
-            </details>
-            <Preflight gate={gate} checkView={(view) => {
+            <Preflight gate={gate} sampleDetails={target === "production" && audit?.sampleDetails} checkView={(view) => {
               setPublishOpen(false);
               const st = useStore.getState();
               if (st.device === view) st.reloadPreview();
               else st.setDevice(view);
             }} />
-            {target === "production" && audit?.sampleDetails && <div className="sample-warning">This site still uses example.com. Check the web address and contact email before going live.</div>}
-            {git?.isGit && <div className="opts">
-              {canCommit && <>
-                <label><input type="checkbox" disabled={isPush(cmdFor(target))} checked={commit || isPush(cmdFor(target))} onChange={(e) => setCommit(e.target.checked)} /> Save a backup of {changed} changed file{changed === 1 ? "" : "s"}</label>
-                {(commit || isPush(cmdFor(target))) && <input className="text-input" value={message} onChange={(e) => setMessage(e.target.value)} aria-label="Describe this version" placeholder="Describe this version" />}
-                <details><summary>Review {changed} changed file{changed === 1 ? "" : "s"}</summary>{git.files.map((file) => <div key={file}>{file}</div>)}</details>
-              </>}
-              {isPush(cmdFor(target)) ? <span className="muted">{target === "preview" ? "Uploads only to the supasito-preview branch." : "Syncs saved versions to the live branch on GitHub."}</span> :
-                target === "production" && canPush && <label><input type="checkbox" disabled={canCommit && !commit} checked={push && (commit || !canCommit)} onChange={(e) => setPush(e.target.checked)} /> Sync backup to GitHub · may update the live site</label>}
-            </div>}
+            <details className="publish-details">
+              <summary><Chevron />Details (backup note, changed files &amp; hosting)</summary>
+              <div className="opts">
+                {canCommit && <>
+                  <label><input type="checkbox" disabled={isPush(cmdFor(target))} checked={commit || isPush(cmdFor(target))} onChange={(e) => setCommit(e.target.checked)} /> Save a backup of {changed} changed file{changed === 1 ? "" : "s"}</label>
+                  {(commit || isPush(cmdFor(target))) && <input className="text-input" value={message} onChange={(e) => setMessage(e.target.value)} aria-label="Describe this version" placeholder="Describe this version" />}
+                </>}
+                {git?.isGit && (isPush(cmdFor(target)) ? <span className="muted">{target === "preview" ? "Uploads only to the supasito-preview branch." : "Syncs saved versions to the live branch on GitHub."}</span> :
+                  target === "production" && canPush && <label><input type="checkbox" disabled={canCommit && !commit} checked={push && (commit || !canCommit)} onChange={(e) => setPush(e.target.checked)} /> Sync backup to GitHub · may update the live site</label>)}
+                <div className="publish-tools">
+                  {canCommit && <button className="btn sm" onClick={() => void openDiff(git.files)}>See changed files</button>}
+                  <button className="btn sm" onClick={() => setEditing(true)}>Advanced commands</button>
+                </div>
+              </div>
+            </details>
             <div className="foot">
               <button className="btn ghost" onClick={() => setPublishOpen(false)}>Cancel</button>
               {gate.repairable && <button className="btn" disabled={busy} onClick={() => {
                 setPublishOpen(false); void send(gate.prompt, gate.review);
-              }}>Fix with agent</button>}
+              }}>Fix automatically</button>}
               <button className="btn primary" disabled={!cmdFor(target) || busy || !git || (!audit && !auditError)} onClick={go}>
-                {busy ? "Assistant working…" : !cmdFor(target) ? "Choose a destination" : target === "preview" ? "Publish preview" : "Publish live"}
+                {busy ? "Assistant working…" : !cmdFor(target) ? "Choose a destination" : target === "preview" ? "Create preview link" : "Publish live"}
               </button>
             </div>
           </>

@@ -214,7 +214,7 @@ a { color: var(--accent); }
 .text-input { width: 100%; background: var(--rail); border: 1px solid var(--line-2); border-radius: var(--r-sm); padding: 6px 8px; color: var(--ink); font-size: var(--font-body); }
 .text-input:focus { outline: none; border-color: var(--accent); }
 
-.knobs { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 12px 10px; margin-top: -4px; }
+.knobs { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 var(--s4) 10px; margin-top: -10px; }
 .composer { flex: none; padding: 10px var(--s4) 18px; }
 .composer .box { background: var(--elev); border: 1px solid var(--line-2); border-radius: var(--r-lg); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 2px 10px #0002; }
 .composer .box:focus-within { border-color: var(--accent); }

@@ -40,7 +40,6 @@ export function SessionPane() {
   const panelMin = useStore((s) => s.panelMin);
   const setPanelMin = useStore((s) => s.setPanelMin);
   const setPreviewFull = useStore((s) => s.setPreviewFull);
-  const developerMode = useDeveloperMode();
   const pane = useRef<HTMLElement>(null);
   // A dragged panel stays inside the window when it grows (a reply arriving) or the window shrinks.
   useEffect(() => {
@@ -117,8 +116,7 @@ export function SessionPane() {
         ? <Setup />
         : <Transcript items={session?.items ?? []} busy={!!session?.busy} root={site.path} sessionId={currentSessionId} />}
       <Composer />
-      {/* The session's knobs are the last thing in the pane, under the composer: model, effort, permission mode, fast mode. */}
-      {developerMode && currentSessionId && !agentBlocked(tools) && (
+      {currentSessionId && !agentBlocked(tools) && (
         <div className="knobs">
           <Knobs session={session} mode={currentSessionId !== DRAFT && running ? session?.mode ?? null : undefined} />
         </div>
@@ -169,6 +167,7 @@ function ModeSelect({ mode }: { mode: string | null }) {
 /** Model, effort and fast mode for this session. What the CLI reported (system/init) wins over what Supasito
  *  asked for; a draft shows the defaults it will start with. Changes wait for an idle session. */
 function Knobs({ session, mode }: { session: SessionState | null; mode?: string | null }) {
+  const developerMode = useDeveloperMode();
   const settings = useStore((s) => s.settings);
   const tools = useStore((s) => s.tools);
   const defaults = useStore((s) => s.tools?.claude.defaults ?? null);
@@ -211,8 +210,8 @@ function Knobs({ session, mode }: { session: SessionState | null; mode?: string 
         {effortsFor(effective).map((l) => <option key={l} value={l}>{l}</option>)}
         {effort && !effortsFor(effective).includes(effort) && <option value={effort}>{effort}</option>}
       </Pick>
-      {mode !== undefined && <ModeSelect mode={mode} />}
-      {supportsFast(effective) && (
+      {developerMode && mode !== undefined && <ModeSelect mode={mode} />}
+      {developerMode && supportsFast(effective) && (
         <button className={cx("chip toggle", fastOn && "ok")} disabled={busy} title={fastTitle} onClick={() => void setFast(!fastOn)}>
           Fast · {fastState === "cooldown" ? "cooling down" : fastOn ? "on" : "off"}
         </button>

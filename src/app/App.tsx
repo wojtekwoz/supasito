@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useStore } from "./store";
 import { Board } from "./Board";
 import { FEATURE_BOARD } from "../features";
+import { newConversation } from "./ui";
 import { Rail } from "./Rail";
 import { SessionPane } from "./Session";
 import { Preview } from "./Preview";
@@ -26,7 +27,7 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
-      if (e.key !== "Escape" && document.querySelector(".backdrop")) return;
+      if (e.key !== "Escape" && document.querySelector(".backdrop, .audit-shade")) return;
       // ⌘⇧E toggles the element picker from anywhere.
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "e") {
         const st = useStore.getState();
@@ -34,15 +35,10 @@ export default function App() {
         if (!st.boardOpen && dev?.status === "ready") { e.preventDefault(); st.setPicking(!st.picking); }
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "o") {
-        const st = useStore.getState();
-        e.preventDefault(); st.setSiteMenuOpen(!st.siteMenuOpen);
-        return;
-      }
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "n") {
         const st = useStore.getState();
         // A new session is for talking: a minimised panel comes back for it.
-        if (!st.boardOpen && st.currentSiteId) { e.preventDefault(); st.setPanelMin(false); st.newSession(); }
+        if (!st.boardOpen && st.currentSiteId) { e.preventDefault(); newConversation(); }
         return;
       }
       // ⌘\ shows the preview at full width, and back. Matched by key position (the US backslash key, unshifted
@@ -65,7 +61,6 @@ export default function App() {
         if (st.env.open && !st.env.saving) { void st.openEnv(null); return; }
         if (st.addSite.open && !st.addSite.running) { st.openAddSite(false); return; }
         if (st.removing) { st.askRemoveSite(null); return; }
-        if (st.siteMenuOpen) { st.setSiteMenuOpen(false); return; }
         if (st.settingsOpen) { st.setSettingsOpen(false); return; }
         if (st.picking) { st.setPicking(false); return; }
         if (st.annotating) { st.setAnnotating(false); return; }
@@ -86,7 +81,7 @@ export default function App() {
     const editable = (t: EventTarget | null) => !!(t as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
     const offer = (text: string) => {
       const st = useStore.getState();
-      if (!parseRepoLink(text) || st.addSite.running || document.querySelector(".backdrop, dialog[open]")) return false;
+      if (!parseRepoLink(text) || st.addSite.running || document.querySelector(".backdrop, .audit-shade, dialog[open]")) return false;
       st.openAddSite(true, text.trim());
       return true;
     };
@@ -113,8 +108,8 @@ export default function App() {
     return () => { window.removeEventListener("dragover", block); window.removeEventListener("drop", block); };
   }, []);
 
-  if (!ready) return <div className="boot">Starting Supasito…</div>;
-  if (fatal) return <div className="boot"><div><h2>Supasito couldn’t open your workspace</h2><p>Try opening it again. Your website files are still on your Mac.</p><details><summary>Details</summary>{fatal}</details><button className="btn" onClick={() => location.reload()}>Try again</button></div></div>;
+  if (!ready) return <div className="boot" role="status"><span><i className="spinner" />Opening your workspace…</span></div>;
+  if (fatal) return <div className="boot"><div role="alert"><h2>Supasito couldn’t open your workspace</h2><p>Try opening it again. Your website files are still on your Mac.</p><details><summary>Details</summary>{fatal}</details><button className="btn primary" onClick={() => location.reload()}>Try again</button></div></div>;
   return (
     <div className={cx("app", board && "on-board", !board && full && "full", picking && "picking", !board && devLogOpen && "devlog", capturing && "capturing")}>
       <ErrorBoundary label="rail"><Rail /></ErrorBoundary>

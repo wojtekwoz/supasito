@@ -1,10 +1,11 @@
+import appIcon from "../../src-tauri/icons/128x128.png";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { confirmAction } from "../backend";
 import { composer, composerKey, DRAFT, useSession, useSessionsOfCurrentSite, useSite, useStore, usesCodex } from "./store";
 import { retryText, type Item, type SessionState } from "../agent/transcript";
 import { EFFORT_HINTS, baseModel, codexDefault, effortsFor, isCodexModel, isEffort, modelShort, supportsFast } from "../models";
 import { Markdown } from "../ui/Markdown";
-import { Book, Bubble, Collapse, Crosshair, Doc, Globe, Minus, Pen, Robot, Search, Send, Signal, Sparkle, Stop, Terminal, X } from "../ui/Icons";
+import { Book, Bubble, Collapse, Crosshair, Doc, Folder, Globe, Minus, Plus, Pen, Robot, Search, Send, Signal, Sparkle, Stop, Terminal, X } from "../ui/Icons";
 import { cx, fmtDuration, relPath } from "../util";
 import { PermissionCard, QuestionCard } from "./Approval";
 import { Checklist, agentBlocked, claudeUsable, codexUsable, toolsMissing, toolsWarn } from "./Checklist";
@@ -70,7 +71,7 @@ export function SessionPane() {
       <div className="titlebar drag" data-tauri-drag-region>
         <span className="title" data-tauri-drag-region>{title}</span>
         <button className="chip toggle memory" title="Site memory · CLAUDE.md" onClick={() => void openRules()}>
-          <Book />{memoryActive ? "Memory active" : "Add site memory"}
+          <Book />Site memory{memoryActive && <span className="memory-active" role="img" aria-label="Memory active" title="Memory active" />}
         </button>
         {session?.busy && <button className="btn sm ghost" onClick={() => void interrupt()} title="Stop this request"><Stop /> Stop</button>}
       </div>
@@ -237,13 +238,15 @@ function Welcome() {
   const addSiteFromFolder = useStore((s) => s.addSiteFromFolder);
   const openAddSite = useStore((s) => s.openAddSite);
   const tools = useStore((s) => s.tools);
+  const firstRun = useStore((s) => !s.settings.sitesFolder);
   const missing = toolsMissing(tools);
   const warn = toolsWarn(tools);
   return (
-    <section className="pane session">
+    <section className="pane session start-screen">
       <div className="titlebar drag" data-tauri-drag-region />
       <div className="welcome">
         <div className={cx("box", (missing || warn) && "wide")}>
+          <img className="app-mark" src={appIcon} alt="" />
           {missing || warn ? (
             <>
               <h2>Welcome to Supasito</h2>
@@ -252,15 +255,16 @@ function Welcome() {
             </>
           ) : (
             <>
-              <h2>Add a site to begin</h2>
-              <p>Paste a link to a site that lives on GitHub, or name a new one and describe what it should be.</p>
+              <h2>{firstRun ? "Welcome to Supasito" : "Add a site to begin"}</h2>
+              <p>{firstRun ? "Describe a change and see it on your website. Review the result before you publish." : "Start a new website, use a GitHub link or open a project already on your Mac."}</p>
             </>
           )}
           <div className="actions">
-            <button className="btn primary" onClick={() => openAddSite(true)}>New site or GitHub link…</button>
-            <button className="btn" onClick={() => void addSiteFromFolder()}>Open a folder…</button>
+            <button className="btn primary" onClick={() => openAddSite(true)} title="Start a new site or paste a GitHub link"><Plus />Add site</button>
+            <button className="btn" onClick={() => void addSiteFromFolder()}><Folder />Open folder</button>
           </div>
-          <p className="tip">Copied a link from GitHub? Press <kbd>⌘V</kbd> anywhere.</p>
+          {firstRun && !missing && !warn && <p className="tip">When you add a site, you’ll choose where to save it.</p>}
+          <p className="tip">Paste a GitHub link with <kbd>⌘V</kbd></p>
         </div>
       </div>
     </section>
@@ -276,6 +280,7 @@ function Transcript({ items, busy, root, sessionId }: { items: Item[]; busy: boo
   const full = useStore((s) => s.previewFull);
   const min = useStore((s) => s.panelMin);
   const showSteps = useShown("steps");
+  const canPick = useStore((s) => !!s.currentSiteId && s.dev[s.currentSiteId]?.status === "ready");
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -299,6 +304,10 @@ function Transcript({ items, busy, root, sessionId }: { items: Item[]; busy: boo
 
   return (
     <div className="transcript" ref={ref}>
+      {!groups.length && !busy && !full && sessionId === DRAFT && <div className="draft-hint">
+        <Bubble /><strong>What would you like to change?</strong>
+        <span>Describe an edit below{canPick && <> or pick an element in the preview with <kbd>⌘⇧E</kbd></>}.</span>
+      </div>}
       {groups.map((g, i) => Array.isArray(g)
         ? (showSteps ? <Steps key={"g" + i} items={g} root={root} /> : null)
         : <Entry key={g.id} item={g} sessionId={sessionId} />)}
@@ -527,7 +536,7 @@ function Composer() {
           value={text}
           disabled={loading}
           aria-label="Message your assistant"
-          placeholder={attachments.length ? "What should your assistant do with this image?" : selection ? "What should change about this element?" : "Tell Supasito what to change…"}
+          placeholder={loading ? "Opening conversation…" : attachments.length ? "What should your assistant do with this image?" : selection ? "What should change about this element?" : "Tell Supasito what to change…"}
           onChange={(e) => { setDismissed(""); setText(e.target.value); }}
           onPaste={(e) => { const files = Array.from(e.clipboardData.files); if (files.length) { e.preventDefault(); onFiles(files); } }}
           onKeyDown={(e) => {

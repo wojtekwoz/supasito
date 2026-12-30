@@ -21,12 +21,13 @@ export function publishChecks({ dev, logs, viewed, notes, clientNote, audit, rou
   }
   const healthy = dev?.status === "ready" && !failed;
   const both = healthy && viewed.desktop && viewed.phone;
+  const view: keyof Inputs["viewed"] | undefined = !healthy || both ? undefined : viewed.phone ? "desktop" : "phone";
   const pending = notes.filter((a) => a.status === "pending");
   const openNotes = pending.length + (clientNote ? 1 : 0);
   const rows = [
     { label: "Local preview", tone: healthy ? "ok" : "err", detail: failed ? "Preview error" : healthy ? "Preview running" : "Preview unavailable" },
     { label: "Production build", tone: "unknown", detail: "Not checked locally" },
-    { label: "Mobile and desktop", tone: both ? "ok" : "warn", detail: both ? "Both viewed" : !healthy ? "Not checked" : viewed.desktop ? "Check mobile" : viewed.phone ? "Check desktop" : "Check both views" },
+    { label: "Mobile and desktop", view, tone: both ? "ok" : "warn", detail: both ? "Both viewed" : !healthy ? "Not checked" : viewed.desktop ? "Check mobile" : viewed.phone ? "Check desktop" : "Check both views" },
     { label: "Review notes", tone: openNotes ? "warn" : "ok", detail: openNotes ? `${openNotes} pending` : "None open" },
     { label: "AI visibility · optional", tone: audit?.status === "ready" ? "ok" : audit?.status === "not-ready" ? "err" : "warn", detail: audit ? audit.score + "/100" : "Not checked" },
   ];

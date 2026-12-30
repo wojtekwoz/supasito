@@ -21,6 +21,7 @@ export const Doc = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="M4
 export const Pen = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="m2.5 13.5.8-3.2 7.5-7.5a1.4 1.4 0 0 1 2 0l.4.4a1.4 1.4 0 0 1 0 2l-7.5 7.5z" /></svg>;
 export const Terminal = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" /><path d="m4.5 6 2.5 2-2.5 2M8.5 10.5h3" /></svg>;
 export const Search = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3.5 3.5" /></svg>;
+export const Command = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="M6 6H4a2 2 0 1 1 2-2v8a2 2 0 1 1-2-2h8a2 2 0 1 1-2 2V4a2 2 0 1 1 2 2H6Z" /></svg>;
 export const Globe = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><circle cx="8" cy="8" r="6.5" /><path d="M1.5 8h13M8 1.5c2 2 2 11 0 13M8 1.5c-2 2-2 11 0 13" /></svg>;
 export const Branch = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><circle cx="4" cy="3.5" r="1.5" /><circle cx="4" cy="12.5" r="1.5" /><circle cx="12" cy="5.5" r="1.5" /><path d="M4 5v6M12 7c0 3-8 1.5-8 4" /></svg>;
 export const Shield = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="M8 1.5 13 3.5v4c0 3.2-2.1 5.6-5 7-2.9-1.4-5-3.8-5-7v-4z" /></svg>;
@@ -38,3 +39,6 @@ export const Minus = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="
 export const Bubble = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="M2.5 3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 11H7.5L4 14v-3A1.5 1.5 0 0 1 2.5 9.5z" /></svg>;
 export const Signal = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="M3 13v-2.5M6.5 13V8M10 13V5.5M13.5 13V3" /></svg>;
 
+export const Switch = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="m5 6 3-3 3 3m-6 4 3 3 3-3" /></svg>;
+export const More = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><circle cx="3" cy="8" r=".45" /><circle cx="8" cy="8" r=".45" /><circle cx="13" cy="8" r=".45" /></svg>;
+export const Columns = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><rect x="1.5" y="2" width="13" height="12" rx="2" /><path d="M6 2v12M10 2v12" /></svg>;

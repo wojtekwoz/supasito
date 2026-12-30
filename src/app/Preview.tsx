@@ -134,7 +134,7 @@ export function Preview() {
     else if (frame.current && dev?.url && !isMock) frame.current.src = `${dev.url}${path}`;
   };
 
-  if (!site) return <section className="pane preview"><div className="titlebar drag" data-tauri-drag-region /></section>;
+  if (!site) return null;
 
   return (
     <section className="pane preview">
@@ -149,13 +149,13 @@ export function Preview() {
         </div>}
         <div className="path">
           <span className="host">{dev?.url && !isMock ? dev.url.replace(/^https?:\/\//, "") : "localhost"}</span>
-          <input value={pathDraft} onChange={(e) => setPathDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") navigate(pathDraft); }} onBlur={() => setPathDraft(previewPath)} spellCheck={false} />
+          <input aria-label="Preview path" value={pathDraft} onChange={(e) => setPathDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") navigate(pathDraft); }} onBlur={() => setPathDraft(previewPath)} spellCheck={false} />
         </div>
-        {shown.previewPick && <button className={cx("icon-btn", picking && "on")} title="Pick an element" aria-label="Pick an element" disabled={!ready} onClick={() => setPicking(!picking)}><Crosshair /></button>}
+        {shown.previewPick && <button className={cx("icon-btn", picking && "on")} title="Pick an element (⌘⇧E)" aria-pressed={picking} aria-label="Pick an element" disabled={!ready} onClick={() => setPicking(!picking)}><Crosshair /></button>}
         {shown.reload && <button className="icon-btn" title="Reload" aria-label="Reload" disabled={!ready} onClick={() => { if ((window as any).__openPickerSeen) post({ type: "reload" }); else { mountPath.current = previewPath; reloadPreview(); } }}><Reload /></button>}
         {shown.openBrowser && <button className="icon-btn" title="Open in browser" aria-label="Open in browser" disabled={!ready || isMock} onClick={() => void openInBrowser()}><External /></button>}
         {shown.screenshot && <button className="icon-btn" title="Attach a screenshot of the preview to your next message" aria-label="Attach a screenshot of the preview to your next message" disabled={!ready} onClick={() => void capturePreview()}><Camera /></button>}
-        {shown.devLog && <button className={cx("icon-btn", devLogOpen && "on")} title="Dev server log" aria-label="Dev server log" onClick={toggleDevLog}><Terminal /></button>}
+        {shown.devLog && <button className={cx("icon-btn", devLogOpen && "on")} aria-pressed={devLogOpen} title="Dev server log" aria-label="Dev server log" onClick={toggleDevLog}><Terminal /></button>}
         {shown.devStatus && <DevChip />}
         <div className="review-tools">
           <ReviewTools key={site.id} ready={ready} />
@@ -195,7 +195,7 @@ export function Preview() {
           </div>
         )}
         {!ready && (
-          <div className="overlay">
+          <div className="overlay" role="status">
             <div className="box">
               {site.needsInstall ? (
                 <>
@@ -222,20 +222,20 @@ export function Preview() {
                 </>
               ) : dev?.status === "error" && dev.problem?.kind === "port" ? (
                 <>
-                  <h3>Port {dev.problem.port} is taken</h3>
+                  <h3>The preview address is in use</h3>
                   <PortTakenNote problem={dev.problem} otherSite={siteName(dev.problem.holder?.siteId)} />
-                  <div className="log">{devLog.slice(-6).join("\n") || dev.command}</div>
+                  <details><summary>Preview log</summary><div className="log">{devLog.slice(-6).join("\n") || dev.command}</div></details>
                   <div style={{ display: "flex", gap: 8 }}>
-                    {dev.problem.holder && <button className="btn primary" onClick={() => void freePortAndRestart(site.id)}>{dev.problem.holder.siteId ? `Stop ${siteName(dev.problem.holder.siteId) ?? "it"} and try again` : "Stop it and try again"}</button>}
-                    <button className={cx("btn", !dev.problem.holder && "primary")} onClick={() => void restartDev(site.id)}>Try again</button>
+                    {dev.problem.holder && <button className="btn" onClick={() => void freePortAndRestart(site.id)}>{dev.problem.holder.siteId ? `Stop ${siteName(dev.problem.holder.siteId) ?? "it"} and try again` : "Stop it and try again"}</button>}
+                    <button className="btn primary" onClick={() => void restartDev(site.id)}>Try again</button>
                   </div>
                 </>
               ) : dev?.status === "error" || dev?.status === "stopped" ? (
                 <>
                   <h3>{dev.status === "error" ? "The preview couldn't start" : "The preview stopped"}</h3>
-                  <p>{dev.status === "error" ? "The command that serves this site locally didn't come up. Your assistant can read the output below and fix it." : "The command that serves this site locally is no longer running."}</p>
+                  <p>{dev.status === "error" ? "Try again, or ask your assistant to diagnose the problem using the preview log." : "The command that serves this site locally is no longer running."}</p>
                   {noNode && <p className="danger">Node.js isn't on this Mac, so the site can't be served. Install the LTS version from nodejs.org, then try again.</p>}
-                  <div className="log">{devLog.slice(-14).join("\n") || dev.command}</div>
+                  <details><summary>Preview log</summary><div className="log">{devLog.slice(-14).join("\n") || dev.command}</div></details>
                   <div style={{ display: "flex", gap: 8 }}>
                     <button className="btn primary" onClick={() => void restartDev(site.id)}>Try again</button>
                     <button className="btn" disabled={siteBusy} onClick={() => void fixPreview(site.id, `the dev command \`${dev.command || site.dev}\` ${dev.status === "error" ? "does not start" : "stopped on its own"}`)}>Ask assistant to fix it</button>
@@ -243,9 +243,8 @@ export function Preview() {
                 </>
               ) : (
                 <>
-                  <h3 style={{ display: "flex", alignItems: "center", gap: 10 }}><span className="spinner" />Starting the dev server</h3>
-                  <p>{dev?.command ?? site.dev}</p>
-                  {devLog.length > 0 && <div className="log">{devLog.slice(-8).join("\n")}</div>}
+                  <h3 style={{ display: "flex", alignItems: "center", gap: 10 }}><span className="spinner" />Starting your preview…</h3>
+                  <details><summary>Preview details</summary><div className="log">{devLog.slice(-8).join("\n") || dev?.command || site.dev}</div></details>
                   {!dev && <div><button className="btn primary" onClick={() => void startDev(site.id)}>Start</button></div>}
                 </>
               )}
@@ -256,7 +255,7 @@ export function Preview() {
           </div>
         )}
       </div>
-      <ReviewFooter key={site.id} notes={notes} />
+      <ReviewFooter key={site.id} ready={ready} notes={notes} />
       {devLogOpen && <div className="devlog">{devLog.length ? devLog.join("\n") : "No output yet."}</div>}
     </section>
   );

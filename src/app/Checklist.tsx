@@ -22,7 +22,7 @@ function Ext({ href, children }: { href: string; children: ReactNode }) {
 function Cmd({ children, block }: { children: string; block?: boolean }) {
   const [copied, setCopied] = useState(false);
   return (
-    <code
+    <button type="button"
       className={cx("cmd", block && "block")}
       title="Click to copy"
       onClick={(e) => {
@@ -40,7 +40,7 @@ function Cmd({ children, block }: { children: string; block?: boolean }) {
       }}
     >
       {copied ? "Copied" : children}
-    </code>
+    </button>
   );
 }
 
@@ -143,7 +143,8 @@ export function Checklist({ compact }: { compact?: boolean }) {
   const again = () => { setChecking(true); void recheck().finally(() => setChecking(false)); };
   return (
     <div className={cx("checklist", compact && "compact")}>
-      <strong role="status">{ready === null ? "Checking your Mac…" : ready + " of 4 ready"}</strong>
+      <strong role="status">{ready === null ? "Checking your Mac…" : ready === 4 ? "All requirements met" : ready + " of 4 requirements met"}</strong>
+      <span className="check-help">You need only one signed-in assistant.</span>
       {rows.map((r) => (
         <div key={r.key} className={cx("check", r.ok === true && "ok", r.ok === false && (r.warn ? "warn" : !r.optional && "missing"))}>
           <span className={cx("check-dot", r.ok === true && "ok", r.ok === false && (r.warn ? "warn" : "no"))} />

@@ -1,3 +1,4 @@
+import { dialogFocus } from "../ui/dialogFocus";
 import { memoryFields, readMemory, writeMemory } from "../memory";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { siteBusy, useDev, useDevLogOfCurrentSite, useStore } from "./store";
@@ -96,7 +97,7 @@ export function AddSiteDialog() {
   let cancel: { label: string; run: () => void; disabled?: boolean } = { label: "Cancel", run: close };
   switch (mode) {
     case "empty":
-      body = <p className="add-help">A name starts a fresh site from the starter. A link brings in a site that already lives on GitHub.</p>;
+      body = <p>A name creates a new site from the starter. A GitHub link downloads an existing site.</p>;
       break;
     case "address":
       body = <div className="add-line warn">That link isn't a repository. Paste the address of the repository's main page, like github.com/owner/name.</div>;
@@ -198,7 +199,7 @@ export function AddSiteDialog() {
   const title = mode === "name" ? "New site" : repo ? (repo.host === "github.com" ? "Add a site from GitHub" : "Add a site from a link") : "Add a site";
   return (
     <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
-      <div className="modal add-site" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="modal add-site" ref={dialogFocus} role="dialog" aria-modal="true" aria-label={title}>
         <h2>{title}</h2>
         <div className="add-field">
           <span className={cx("lead", repo && "link")}>{repo ? <Branch /> : mode === "name" ? <Sparkle /> : <Plus />}</span>
@@ -230,14 +231,14 @@ export function RemoveSiteDialog() {
   const stops = [sessionRunning && "its running conversation", devUp && "its local preview"].filter(Boolean) as string[];
   return (
     <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) askRemoveSite(null); }}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label="Remove site">
+      <div className="modal" ref={dialogFocus} role="dialog" aria-modal="true" aria-label="Remove site">
         <h2>Remove {site.name} from the sidebar?</h2>
         <p style={{ margin: 0, color: "var(--ink-2)" }}>This only takes the site off the list. Your files, version history and conversations stay on your Mac. Reopen this folder to see your review notes again.</p>
         <div className="url" title={site.path}>{site.path}</div>
         {stops.length > 0 && <p style={{ margin: 0, color: "var(--ink-2)" }}>Supasito will stop {stops.join(" and ")} first.</p>}
         <div className="foot">
-          <button className="btn ghost" onClick={() => askRemoveSite(null)}>Cancel</button>
-          <button className="btn primary" autoFocus onClick={() => void removeSite(site.id)}>Remove from the sidebar</button>
+          <button className="btn ghost" data-initial onClick={() => askRemoveSite(null)}>Cancel</button>
+          <button className="btn primary" onClick={() => void removeSite(site.id)}>Remove from the sidebar</button>
         </div>
       </div>
     </div>
@@ -256,13 +257,15 @@ const presetsFor = (site: { defaultBranch?: string | null } | null) =>
   PRESETS.map((x) => (x.label === "GitHub" ? { ...x, production: `git push origin HEAD:${site?.defaultBranch || "main"}` } : x));
 const isPush = (cmd: string | null | undefined) => /^\s*git\s+push\b/.test(cmd ?? "");
 
-export function Preflight({ gate, checkMobile }: { gate: ReturnType<typeof publishChecks>; checkMobile?: () => void }) {
+export function Preflight({ gate, checkView }: { gate: ReturnType<typeof publishChecks>; checkView?: (view: "phone" | "desktop") => void }) {
   return <div className="preflight">
     <strong>Before publishing</strong>
     {gate.rows.map((row) => (
       <div className="review-check" key={row.label}>
-        <span className={cx("status-dot", row.tone)} />{row.label}<small>{row.detail === "Check mobile" && checkMobile ? "" : row.detail}</small>
-        {row.label === "Mobile and desktop" && checkMobile && <button className="btn sm" onClick={checkMobile}>Check mobile</button>}
+        <span className={cx("status-dot", row.tone)} />{row.label}
+        {row.view && checkView
+          ? <button className="btn sm" onClick={() => row.view && checkView(row.view)}>{row.view === "phone" ? "Check mobile" : "Check desktop"}</button>
+          : <small>{row.detail}</small>}
       </div>
     ))}
   </div>;
@@ -323,14 +326,14 @@ export function PublishDialog() {
   const cmdFor = (t: "preview" | "production") => (t === "preview" ? site?.preview : site?.publish);
   return (
     <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !p.running) setPublishOpen(false); }}>
-      <div className="modal publish-dialog" role="dialog" aria-modal="true" aria-label={title}>
-        <h2>{title}</h2>
+      <div className="modal publish-dialog" ref={dialogFocus} role="dialog" aria-modal="true" aria-label={title}>
+        <h2 aria-live="polite">{title}</h2>
         {phase === "editing" && (
           <>
             <p style={{ margin: 0, color: "var(--ink-2)" }}>Choose a hosting service you’ve already connected to this folder. Use a preset for a safe preview.</p>
             <div className="presets">{presetsFor(site).map((x) => <button key={x.label} className={"btn sm" + (prod === x.production ? " primary" : "")} onClick={() => { setProd(x.production); setPrev(x.preview); }}>{x.label}</button>)}</div>
-            <details><summary>Advanced commands</summary><div className="row2"><label>Live</label><input className="text-input" placeholder="e.g. vercel deploy --prod --yes" value={prod} onChange={(e) => setProd(e.target.value)} /></div>
-            <div className="row2"><label>Preview</label><input className="text-input" placeholder="optional, e.g. vercel deploy --yes" value={prev} onChange={(e) => setPrev(e.target.value)} /></div></details>
+            <details><summary>Advanced commands</summary><div className="row2"><label htmlFor="live-command">Live</label><input id="live-command" className="text-input" placeholder="e.g. vercel deploy --prod --yes" value={prod} onChange={(e) => setProd(e.target.value)} /></div>
+            <div className="row2"><label htmlFor="preview-command">Preview</label><input id="preview-command" className="text-input" placeholder="optional, e.g. vercel deploy --yes" value={prev} onChange={(e) => setPrev(e.target.value)} /></div></details>
             <div className="foot">
               <button className="btn ghost" onClick={() => (site?.publish || site?.preview ? setEditing(false) : setPublishOpen(false))}>Cancel</button>
               <button className="btn primary" disabled={!prod.trim() && !prev.trim()} onClick={() => void save()}>Save</button>
@@ -342,8 +345,8 @@ export function PublishDialog() {
             <div className="targets">
               {(["preview", "production"] as const).map((t) => (
                 <button key={t} className={"target" + (target === t && cmdFor(t) ? " on" : "") + (cmdFor(t) ? "" : " off")} aria-pressed={target === t && !!cmdFor(t)} disabled={!cmdFor(t)} onClick={() => setTarget(t)}>
-                  <b>{t === "preview" ? "Preview" : "Live"}</b>
-                  <span>{t === "preview" ? "Create a test version. Your live branch stays unchanged." : "Goes live for everyone."}</span>
+                  <b>{t === "preview" ? "Preview" : "Live"}{target === t && cmdFor(t) && <Check />}</b>
+                  <span>{t === "preview" ? "Test without changing the live branch." : "Publish for everyone to see."}</span>
                   {!cmdFor(t) && <span>Not configured</span>}
                 </button>
               ))}
@@ -353,11 +356,11 @@ export function PublishDialog() {
               <p>Live · <code>{site?.publish || "Not set"}</code></p>
               <button className="btn sm" onClick={() => setEditing(true)}>Change commands</button>
             </details>
-            <Preflight gate={gate} checkMobile={() => {
+            <Preflight gate={gate} checkView={(view) => {
               setPublishOpen(false);
               const st = useStore.getState();
-              if (st.device === "phone") st.reloadPreview();
-              else st.setDevice("phone");
+              if (st.device === view) st.reloadPreview();
+              else st.setDevice(view);
             }} />
             {target === "production" && audit?.sampleDetails && <div className="sample-warning">This site still uses example.com. Check the web address and contact email before going live.</div>}
             {git?.isGit && <div className="opts">
@@ -425,7 +428,7 @@ export function EnvDialog() {
   const save = () => { if (filled && !e.saving) void saveEnv(Object.entries(values)); };
   return (
     <div className="backdrop" onMouseDown={(ev) => { if (ev.target === ev.currentTarget) close(); }}>
-      <div className="modal env-modal" role="dialog" aria-modal="true" aria-label="Private settings">
+      <div className="modal env-modal" ref={dialogFocus} role="dialog" aria-modal="true" aria-label="Private settings">
         <h2>Private settings for this site</h2>
         {!e.needs && !e.error && <div className="add-line muted"><span className="spinner" /><span>Reading the example file…</span></div>}
         {e.needs && <>
@@ -485,17 +488,16 @@ function MemoryEditor() {
   };
   return (
     <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !r.saving) closeRules(); }}>
-      <div className="modal memory-dialog" role="dialog" aria-modal="true" aria-label="Site memory" onKeyDown={(e) => {
+      <div className="modal memory-dialog" ref={dialogFocus} role="dialog" aria-modal="true" aria-label="Site memory" onKeyDown={(e) => {
         if ((e.metaKey || e.ctrlKey) && e.key === "s") { e.preventDefault(); if (!disabled) void saveRules(content); }
       }}>
-        <h2>Site memory · {site?.name}</h2>
-        <p>Teach Supasito about your business and style.</p>
-        <p>Saved in <code>CLAUDE.md</code> in your site folder. Leave out passwords and private details.</p>
+        <h2>Site memory <span>{site?.name}</span></h2>
+        <p>Instructions for your assistant go in <code>CLAUDE.md</code> in this site’s folder. Leave out passwords and private details.</p>
         <div className="tabs">
           <button className={!raw ? "on" : ""} aria-pressed={!raw} onClick={() => toggle(false)}>Guided</button>
           <button className={raw ? "on" : ""} aria-pressed={raw} onClick={() => toggle(true)}>Advanced (Markdown)</button>
         </div>
-        {r.loading ? <div className="log">Loading…</div> : !r.readFailed && (raw ? (
+        {r.loading ? <div className="log" role="status">Loading site memory…</div> : !r.readFailed && (raw ? (
           <textarea aria-label="Advanced (Markdown)" className="rules" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />
         ) : memoryFields.map(([name, hint], i) => (
           <label key={name}>{["Business and services", "Brand voice", "Design and layout", "AI visibility"][i]}
@@ -503,10 +505,11 @@ function MemoryEditor() {
               onChange={(e) => setFields(fields.map((value, j) => i === j ? e.target.value : value))} />
           </label>
         )))}
-        {r.error && <div className="err">{r.error}</div>}
+        {r.error && <div className="err" role="alert">{r.error}</div>}
         <div className="foot">
           <button className="btn ghost" disabled={r.saving} onClick={() => void closeRules()}>Cancel</button>
-          <button className="btn primary" disabled={disabled} onClick={() => void saveRules(content)}>{r.saving ? "Saving…" : "Save"}</button>
+          {r.readFailed ? <button className="btn primary" onClick={() => void useStore.getState().openRules()}>Try again</button> :
+            <button className="btn primary" title="Save site memory (⌘S)" aria-keyshortcuts="Meta+s" disabled={disabled} onClick={() => void saveRules(content)}>{r.saving ? "Saving…" : "Save memory"}</button>}
         </div>
       </div>
     </div>
@@ -521,11 +524,11 @@ export function DiffDialog() {
   const lines = d.text.split("\n");
   return (
     <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) closeDiff(); }}>
-      <div className="modal wide" role="dialog" aria-modal="true" aria-label="Changes">
+      <div className="modal wide" ref={dialogFocus} role="dialog" aria-modal="true" aria-label="Changes">
         <h2>{d.files.length} {d.files.length === 1 ? "file" : "files"} changed</h2>
         <span className="muted">All unsaved differences in these files since the last backup, including other edits.</span>
         <p style={{ margin: 0, color: "var(--ink-2)", fontSize: 12.5 }}>{d.files.map((f) => f.replace(root + "/", "")).join(" · ")}</p>
-        {d.loading ? <div className="log">Loading…</div> : d.error ? <div className="err">{d.error}</div> : (
+        {d.loading ? <div className="log" role="status">Loading changes…</div> : d.error ? <div className="err">{d.error}</div> : (
           <div className="diffview">
             {lines.length <= 1 && !d.text.trim() ? <div className="muted">No differences against the last commit (already committed or undone).</div> : lines.map((l, i) => {
               const cls = l.startsWith("diff --git") ? "file" : l.startsWith("+++") || l.startsWith("---") || l.startsWith("index ") || l.startsWith("new file") ? "meta" : l.startsWith("@@") ? "hunk" : l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "";
@@ -585,13 +588,21 @@ export function SettingsDialog() {
   };
   return (
     <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label="Settings">
+      <div className="modal settings-dialog" ref={dialogFocus} role="dialog" aria-modal="true" aria-label="Settings">
         <h2>Settings</h2>
-        <div className="tabs" role="tablist">
-          <button role="tab" aria-selected={tab === "claude"} className={cx(tab === "claude" && "on")} onClick={() => setTab("claude")}>Assistants</button>
-          <button role="tab" aria-selected={tab === "interface"} className={cx(tab === "interface" && "on")} onClick={() => setTab("interface")}>Interface</button>
-          <button role="tab" aria-selected={tab === "updates"} className={cx(tab === "updates" && "on")} onClick={() => setTab("updates")}>Updates{update ? " ·" : ""}</button>
-          <button role="tab" aria-selected={tab === "feedback"} className={cx(tab === "feedback" && "on")} onClick={() => setTab("feedback")}>Got feedback?</button>
+        <div className="tabs" role="tablist" aria-label="Settings" onKeyDown={(e) => {
+          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+          e.preventDefault();
+          const tabs = Array.from(e.currentTarget.querySelectorAll("button"));
+          const i = tabs.indexOf(e.target as HTMLButtonElement);
+          const next = e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : (i + (e.key === "ArrowLeft" ? -1 : 1) + tabs.length) % tabs.length;
+          tabs[next].focus();
+          tabs[next].click();
+        }}>
+          <button role="tab" tabIndex={tab === "claude" ? 0 : -1} aria-selected={tab === "claude"} className={cx(tab === "claude" && "on")} onClick={() => setTab("claude")}>Assistants</button>
+          <button role="tab" tabIndex={tab === "interface" ? 0 : -1} aria-selected={tab === "interface"} className={cx(tab === "interface" && "on")} onClick={() => setTab("interface")}>Interface</button>
+          <button role="tab" tabIndex={tab === "updates" ? 0 : -1} aria-selected={tab === "updates"} className={cx(tab === "updates" && "on")} onClick={() => setTab("updates")}>Updates{update ? " ·" : ""}</button>
+          <button role="tab" tabIndex={tab === "feedback" ? 0 : -1} aria-selected={tab === "feedback"} className={cx(tab === "feedback" && "on")} onClick={() => setTab("feedback")}>Feedback</button>
         </div>
         {tab === "feedback" && (
           <>
@@ -655,11 +666,11 @@ export function SettingsDialog() {
           </>
         )}
         {tab === "claude" && <>
-        <div className="row2"><label>On this Mac</label><Checklist compact /></div>
-        <div className="row2"><label>Claude path</label><input className="text-input" placeholder="Leave empty to find claude on your PATH" value={form.claudePath} onChange={(e) => setForm({ ...form, claudePath: e.target.value })} /></div>
-        <div className="row2"><label>Model</label>
-          <div style={{ display: "grid", gap: 6 }}>
-            <select className="text-input" value={custom ? "custom" : known ? base : ""} onChange={(e) => pickModel(e.target.value)}>
+        <div className="row2 setup-row"><label>On this Mac</label><Checklist compact /></div>
+        <div className="row2"><label htmlFor="settings-claudePath">Claude path</label><input id="settings-claudePath" className="text-input" placeholder="Leave empty to find claude on your PATH" value={form.claudePath} onChange={(e) => setForm({ ...form, claudePath: e.target.value })} /></div>
+        <div className="row2"><label htmlFor="settings-model">Model</label>
+          <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 6 }}>
+            <select id="settings-model" className="text-input" value={custom ? "custom" : known ? base : ""} onChange={(e) => pickModel(e.target.value)}>
               <option value="">Your Claude Code default{defaults?.model ? ` · ${defaults.model}` : ""}</option>
               {models.map((m) => <option key={m.value} value={m.value}>{m.label} · {m.value} · {m.hint}</option>)}
               <option value="custom">Custom model name or alias…</option>
@@ -668,28 +679,28 @@ export function SettingsDialog() {
             {known && !custom && !isCodexModel(base) && <label className="opt-row"><input type="checkbox" checked={oneM} onChange={(e) => setForm({ ...form, model: base + (e.target.checked ? "[1m]" : "") })} /> 1M-token context window (<code>[1m]</code>; needs a plan that includes it)</label>}
           </div>
         </div>
-        <div className="row2"><label>Effort</label>
-          <select className="text-input" value={form.effort} onChange={(e) => setForm({ ...form, effort: e.target.value })}>
+        <div className="row2"><label htmlFor="settings-effort">Effort</label>
+          <select id="settings-effort" className="text-input" value={form.effort} onChange={(e) => setForm({ ...form, effort: e.target.value })}>
             <option value="">Your Claude Code default{defaults?.effort ? ` · ${defaults.effort}` : ""}</option>
             {efforts.map((l) => <option key={l} value={l}>{l}{isEffort(l) ? ` · ${EFFORT_HINTS[l]}` : ""}</option>)}
             {form.effort && !efforts.includes(form.effort) && <option value={form.effort}>{form.effort} · not offered by this model</option>}
           </select>
         </div>
-        <div className="row2"><label>Fast mode</label>
+        <div className="row2 fast-row"><label>Fast mode</label>
           <div style={{ display: "grid", gap: 4 }}>
             <label className="opt-row"><input type="checkbox" checked={form.fastMode} onChange={(e) => setForm({ ...form, fastMode: e.target.checked })} /> Faster output where the model offers it</label>
-            <p style={{ margin: 0, color: "var(--ink-3)", fontSize: 12 }}>Same model, faster streaming, more of the plan's window per token: Claude's Opus 5 and 4.8 (up to 2.5×, about twice the cost) and the GPT models that list a fast tier (Codex calls it priority). Other models ignore it.</p>
+            <p className="settings-hint">Uses more of your plan. Opus 5 and 4.8 can run up to 2.5× faster at about twice the cost. Codex calls this priority.</p>
           </div>
         </div>
-        <div className="row2"><label>Permissions</label>
-          <select className="text-input" value={form.permissionMode} onChange={(e) => setForm({ ...form, permissionMode: e.target.value })}>
+        <div className="row2"><label htmlFor="settings-permissionMode">Permissions</label>
+          <select id="settings-permissionMode" className="text-input" value={form.permissionMode} onChange={(e) => setForm({ ...form, permissionMode: e.target.value })}>
             <option value="acceptEdits">Edit files freely, ask before commands (recommended)</option>
             <option value="default">Ask before edits and commands</option>
             <option value="auto">Auto: a classifier reviews actions</option>
             <option value="bypassPermissions">Never ask (dangerous)</option>
           </select>
         </div>
-        <p style={{ margin: 0, color: "var(--ink-3)", fontSize: 12 }}>Defaults for new conversations. The chips in the bar under the conversation show the exact model in use and change model, effort and fast mode for that conversation alone. Claude's reasoning shows in a collapsed "Thinking" row on every reply.</p>
+        <p className="settings-hint">These defaults apply to new conversations. Turn on the model controls in Interface to adjust a single conversation.</p>
         <div className="row2" style={{ alignItems: "start" }}><label style={{ paddingTop: 2 }}>Plan usage</label><PlanRows provider={planUsage?.provider} windows={planUsage?.windows ?? []} at={planUsage?.at ?? null} /></div>
         <div className="foot">
           <button className="btn ghost" onClick={() => setOpen(false)}>Cancel</button>

@@ -1,3 +1,4 @@
+import { dialogFocus } from "../ui/dialogFocus";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { auditPrompt } from "../agentReady";
@@ -11,7 +12,7 @@ function useEscape(active: boolean, close: () => void) {
   useEffect(() => {
     if (!active) return;
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); close(); }
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog.navigator[open]")) { event.preventDefault(); close(); }
     };
     window.addEventListener("keydown", escape, true);
     return () => window.removeEventListener("keydown", escape, true);
@@ -26,6 +27,8 @@ export function ReviewTools({ ready }: { ready: boolean }) {
   const refresh = useStore((s) => s.refreshAudit);
   const send = useStore((s) => s.send);
   const busy = useSession()?.busy;
+  const [checking, setChecking] = useState(false);
+  const check = () => { setChecking(true); void refresh().finally(() => setChecking(false)); };
   const [top, setTop] = useState(0);
   const open = top > 0;
   useEscape(open, () => setTop(0));
@@ -34,27 +37,28 @@ export function ReviewTools({ ready }: { ready: boolean }) {
     <>
       <button className={cx("btn sm ghost annotate", annotating && "on")} aria-pressed={annotating} disabled={!ready}
         onClick={() => setAnnotating(!annotating)}><Bubble />Annotate</button>
-      <button className={cx("chip toggle", tone)} aria-expanded={open} onClick={(e) => { void refresh(); setTop(e.currentTarget.getBoundingClientRect().bottom + 8); }}>
-        AI visibility {audit ? audit.score + "/100" : error ? "—" : "…"}
+      <button id="visibility-trigger" className={cx("chip toggle visibility", tone)} aria-haspopup="dialog" aria-expanded={open} onClick={(e) => { e.currentTarget.focus(); check(); setTop(e.currentTarget.getBoundingClientRect().bottom + 8); }}>
+        AI visibility <span>{audit ? audit.score + "/100" : error ? "—" : "…"}</span>
       </button>
-      {open && <div className="audit-shade" onMouseDown={(e) => { if (e.target === e.currentTarget) setTop(0); }}>
-        <div className="audit-pop" style={{ top, maxHeight: `calc(100vh - ${top + 12}px)` }} role="dialog" aria-label="AI visibility">
-          <strong>AI visibility {audit && "· " + audit.score + "/100"}</strong>
-          <p>{error ? "Couldn’t read this folder. Reopen to try again." : "Based on the site’s local files. Generated pages may differ."}</p>
+      {open && createPortal(<div className="audit-shade" onMouseDown={(e) => { if (e.target === e.currentTarget) setTop(0); }}>
+        <div ref={dialogFocus} aria-modal="true" className="audit-pop" style={{ top, maxHeight: `calc(100vh - ${top + 12}px)` }} role="dialog" aria-label="AI visibility">
+          <h2>AI visibility {audit && <span>{audit.score}/100</span>}</h2>
+          <p role="status">{checking ? "Checking local files…" : error ? "Couldn’t read this site’s files. Check that the folder is available." : "Based on local files. Generated pages may differ."}</p>
           {audit?.checks.map((check) => (
             <div className="review-check" key={check.id}>
               <span role="img" aria-label={check.passed ? "Passed" : "Needs attention"} className={cx("status-dot", check.passed ? "ok" : ["robots", "content"].includes(check.id) ? "err" : "warn")} />
-              <div>{check.label}<small>{check.explanation}</small>{!check.passed && <small>{check.id === "robots" ? "Access is blocked or couldn’t be verified." : "Couldn’t confirm this in the local files."}</small>}</div>
+              <div>{check.label}<small>{check.explanation}</small>{!check.passed && <small className="unconfirmed">{check.id === "robots" ? "Access is blocked or couldn’t be verified." : "Couldn’t confirm this in the local files."}</small>}</div>
             </div>
           ))}
           <div className="foot">
-            <button className="btn sm ghost" onClick={() => setTop(0)}>Close</button>
-            {audit && audit.checks.some((c) => !c.passed && c.id !== "robots") && <button className="btn sm primary" disabled={busy} onClick={() => {
+            <button className="btn ghost" onClick={() => setTop(0)}>Close</button>
+            {error && <button className="btn primary" disabled={checking} onClick={check}>Try again</button>}
+            {audit && audit.checks.some((c) => !c.passed && c.id !== "robots") && <button className="btn primary" disabled={busy || checking} onClick={() => {
               setTop(0); void send(auditPrompt(audit), { readiness: true });
             }}>{busy ? "Agent working…" : "Ask agent to fix"}</button>}
           </div>
         </div>
-      </div>}
+      </div>, document.body)}
     </>
   );
 }
@@ -140,7 +144,7 @@ export function Pins({ frame, notes }: { frame: Frame; notes: Annotation[] }) {
   );
 }
 
-export function ReviewFooter({ notes }: { notes: Annotation[] }) {
+export function ReviewFooter({ notes, ready }: { notes: Annotation[]; ready: boolean }) {
   const active = useStore((s) => s.annotating);
   const send = useStore((s) => s.send);
   const busy = useSession()?.busy;
@@ -156,13 +160,13 @@ export function ReviewFooter({ notes }: { notes: Annotation[] }) {
   return (
     <div className="review-footer">
       {active && <span className="note-hint">Click anywhere on the preview to pin a note · Press Esc when done</span>}
-      <button className="btn sm ghost" onClick={() => setList(true)}>Review notes · {pending.length} open</button>
+      <button className="btn sm ghost" onClick={() => setList(true)}><Bubble />Review notes{pending.length > 0 && " · " + pending.length + " open"}</button>
       {pending.length > 0 && <button className="btn sm" disabled={busy} onClick={() => sendNotes(pending)}>Send all to agent</button>}
       <button className="btn sm ghost" onClick={() => setApproval(true)}>Copy review summary</button>
       {list && createPortal(<div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setList(false); }}>
-        <div className="modal" role="dialog" aria-label="Review notes">
-          <h2>Review notes · {pending.length} open</h2>
-          {!notes.length && <p>Choose Annotate, then click anywhere on the preview to leave a note.</p>}
+        <div ref={dialogFocus} className={cx("modal", !notes.length && "empty-notes")} aria-modal="true" role="dialog" aria-label="Review notes">
+          <h2>Review notes{!!notes.length && <span>{pending.length} open</span>}</h2>
+          {!notes.length && <p>{ready ? "Pin a note to the part of the page you want to change." : "Once the preview is ready, choose Annotate to pin a note to the page."}</p>}
           {notes.map((a) => <div key={a.id} className="review-note">
             <small>{a.route} · {a.viewport} · {a.status === "resolved" ? "Resolved" : "Open"}</small>
             <p>{a.comment}</p>
@@ -173,7 +177,10 @@ export function ReviewFooter({ notes }: { notes: Annotation[] }) {
             {a.status === "pending" && <button className="btn sm" disabled={busy} onClick={() => sendNotes([a])}>Send to agent</button>}
             <button className="btn sm ghost" onClick={() => update(a.id, a.status === "pending" ? "resolved" : "pending")}>{a.status === "pending" ? "Resolve" : "Reopen"}</button>
           </div>)}
-          <div className="foot"><button className="btn" onClick={() => setList(false)}>Done</button></div>
+          <div className="foot">
+            <button className="btn ghost" onClick={() => setList(false)}>Done</button>
+            {ready && !notes.length && <button className="btn primary" onClick={() => { setList(false); useStore.getState().setAnnotating(true); }}>Annotate preview</button>}
+          </div>
         </div>
       </div>, document.body)}
       {approval && createPortal(<ApprovalPacket notes={notes} close={() => setApproval(false)} />, document.body)}
@@ -207,13 +214,13 @@ export function ApprovalSummary({ packet, close }: { packet: string; close: () =
     }
   };
   return <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
-    <div className="modal" role="dialog" aria-label="Copy review summary">
-      <h2>Send for approval</h2>
+    <div ref={dialogFocus} className="modal" aria-modal="true" role="dialog" aria-label="Copy review summary">
+      <h2>Copy review summary</h2>
       <p>Copy this message and include a preview link or screenshots when you share it. Nothing is sent automatically.</p>
       <textarea className="rules" aria-label="Approval summary" readOnly value={packet} ref={summary} />
       <div className="foot">
         <button className="btn ghost" onClick={close}>Close</button>
-        <button className="btn primary" autoFocus onClick={() => void copy()}>{copied ? "Copied" : "Copy review summary"}</button>
+        <button className="btn primary" data-initial onClick={() => void copy()}>{copied ? "Copied" : "Copy review summary"}</button>
       </div>
     </div>
   </div>;

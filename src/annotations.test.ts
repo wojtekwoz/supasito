@@ -33,6 +33,13 @@ const input = { dev, logs: ["Failed to compile"], viewed: { desktop: true }, not
 const gate = publishChecks(input);
 assert.deepEqual(gate.rows.map((r) => r.tone), ["err", "unknown", "warn", "warn", "err"]);
 assert.deepEqual(gate.review.noteIds, ["1", "2"]);
+assert.equal(gate.rows[2].view, undefined, "a broken preview must not offer a review shortcut");
+const nextView = (viewed: { desktop?: boolean; phone?: boolean }) =>
+  publishChecks({ ...input, logs: [], viewed }).rows[2].view;
+assert.equal(nextView({ desktop: true }), "phone");
+assert.equal(nextView({ phone: true }), "desktop");
+assert.equal(nextView({}), "phone");
+assert.equal(nextView({ desktop: true, phone: true }), undefined);
 assert.ok(gate.warning && gate.prompt.includes(prompt) && !gate.prompt.includes("llms.txt") && !gate.review.readiness);
 const ready = publishChecks({ ...input, logs: [...input.logs, "✓ Compiled successfully"], viewed: { desktop: true, phone: true },
   notes: [done], audit: { ...audit, score: 100, status: "ready" } });

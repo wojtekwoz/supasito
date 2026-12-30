@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Site } from "../types";
-import { Book, Check, Chevron, Code, Columns, Command, Expand, Folder, Gear, Globe, More, Pen, Plus, Search, Signal, Star, Switch, Trash } from "../ui/Icons";
+import { Book, Check, Chevron, Code, Columns, Expand, Folder, Gear, Globe, More, Pen, Plus, Search, Signal, Star, Switch, Trash } from "../ui/Icons";
 import { cx } from "../util";
 import { siteBusy, useStore } from "./store";
 import { FEATURE_BOARD } from "../features";
@@ -29,10 +29,10 @@ function useSiteStatus(id?: string) {
   });
 }
 
-function SiteDetails({ site }: { site: Site }) {
+function SiteDetails({ site, duplicate }: { site: Site; duplicate: boolean }) {
   const status = useSiteStatus(site.id);
   return <>
-    <span className="t">{site.name}<small>{site.path}</small></span>
+    <span className="t">{site.name}{duplicate && <small>{site.path}</small>}</span>
     {status && <span className="site-status" data-status={status} role="img" aria-label={status} title={status} />}
   </>;
 }
@@ -45,7 +45,7 @@ function switchTo(site: Site) {
   if (st.boardOpen || site.id !== st.currentSiteId) void st.selectSite(site.id);
 }
 
-export function Navigation() {
+export function Navigation({ shortcutsOnly = false }: { shortcutsOnly?: boolean }) {
   const current = useStore((s) => !s.boardOpen && s.sites.find((site) => site.id === s.currentSiteId));
   const status = useSiteStatus(current ? current.id : undefined);
   const triggerLabel = current ? ["Switch site", current.name, status].filter(Boolean).join(", ") : "Switch site";
@@ -79,17 +79,13 @@ export function Navigation() {
     return () => window.removeEventListener("keydown", shortcut);
   }, [mode]);
 
-  return <div className="navigation">
-    <button className="site-trigger row" ref={trigger} title={status ? status + " · Switch site (⌘⇧O)" : "Switch site (⌘⇧O)"} aria-label={triggerLabel} aria-keyshortcuts="Meta+Shift+o" aria-haspopup="dialog"
+  return <div className={cx("navigation", shortcutsOnly && "shortcuts-only")}>
+    {!shortcutsOnly && <button className="site-trigger row" ref={trigger} title={status ? status + " · Switch site (⌘⇧O)" : "Switch site (⌘⇧O)"} aria-label={triggerLabel} aria-keyshortcuts="Meta+Shift+o" aria-haspopup="dialog"
       aria-expanded={sitesOpen} aria-controls={sitesOpen ? "navigator" : undefined} onClick={() => show("sites")}>
       {current ? <SiteMark site={current} /> : board ? <Columns /> : <Globe />}
       <span className="t">{current ? current.name : board ? "Changes Board" : "Sites"}</span>
-      {status && <span aria-hidden className="site-status" data-status={status} />}
       <Switch className="switch-icon" />
-    </button>
-    <button className="row command-trigger" title="Search commands (⌘K)" aria-keyshortcuts="Meta+k" aria-haspopup="dialog" aria-expanded={commands} onClick={() => show("commands")}>
-      <Command /><span className="t">Commands</span><kbd>⌘K</kbd>
-    </button>
+    </button>}
     {mode && <Navigator key={mode} mode={mode} show={show} trigger={trigger.current} />}
   </div>;
 }
@@ -103,6 +99,16 @@ function Navigator({ mode, show, trigger }: { mode: Mode; show: (mode: Mode | nu
   const [actions, setActions] = useState<Site | null>(null);
   const sites = useStore((s) => s.sites);
   const ordered = useMemo(() => orderedSites(sites), [sites]);
+  const duplicateNames = useMemo(() => {
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const site of sites) {
+      const name = site.name.trim().toLowerCase();
+      if (seen.has(name)) duplicates.add(name);
+      seen.add(name);
+    }
+    return duplicates;
+  }, [sites]);
   const current = useStore((s) => s.boardOpen ? null : s.currentSiteId);
   const full = useStore((s) => s.previewFull);
   const palette = mode === "commands";
@@ -113,9 +119,9 @@ function Navigator({ mode, show, trigger }: { mode: Mode; show: (mode: Mode | nu
   const commands: Entry[] = [
     { label: "Switch site", icon: <Switch />, hint: "⌘⇧O", run: () => show("sites") },
     ...(current ? [
-      { label: "New conversation", icon: <Pen />, hint: "⌘N", run: newConversation },
+      { label: "New chat", icon: <Pen />, hint: "⌘N", run: newConversation },
       { label: "Review and publish…", icon: <Globe />, run: st.openPublish },
-      { label: "Site memory", icon: <Book />, run: st.openRules },
+      { label: "Site instructions", icon: <Book />, run: st.openRules },
       { label: "AI visibility", icon: <Signal />, run: () => document.getElementById("visibility-trigger")?.click() },
       { label: full ? "Exit full-width preview" : "Full-width preview", icon: <Expand />, hint: "⌘\\", run: () => st.setPreviewFull(!full) },
     ] : []),
@@ -207,7 +213,7 @@ function Navigator({ mode, show, trigger }: { mode: Mode; show: (mode: Mode | nu
                   className={cx("nav-choice row", site && "site-choice", active === i && "active")} onMouseMove={() => { if (i !== active) setIndex(i); }}
                   aria-label={site ? undefined : row.label} onClick={() => select(row)} title={site?.path}>
                     {row.icon}
-                    {site ? <SiteDetails site={site} /> : <span className="t">{row.label}</span>}
+                    {site ? <SiteDetails site={site} duplicate={duplicateNames.has(site.name.trim().toLowerCase())} /> : <span className="t">{row.label}</span>}
                     {selected && <Check className="current-check" aria-label="Current site" />}
                     {row.hint && <kbd>{row.hint}</kbd>}
                 </div>
@@ -224,17 +230,15 @@ function Navigator({ mode, show, trigger }: { mode: Mode; show: (mode: Mode | nu
           <span><kbd>Esc</kbd> Close</span>
         </div> : <div className="nav-foot">
           <button className="row" onClick={() => { close(); add(); }}><Plus />Add site<span>New or from GitHub</span></button>
-          <div className="nav-bottom">
-            <button className="row" onClick={() => { close(); folder(); }}><Folder />Open folder</button>
-            <button className="row" onClick={() => show("commands")}>Commands <kbd>⌘K</kbd></button>
-          </div>
+          <button className="row" onClick={() => { close(); folder(); }}><Folder />Open folder</button>
         </div>}
       </div>}
   </dialog>;
 }
 
 function SiteActions({ site, current, close, back }: { site: Site; current: boolean; close: () => void; back: () => void }) {
-  const tools = useShown("siteTools");
+  const advanced = useShown("devLog");
+  const showEditor = useShown("siteTools") && advanced;
   const [name, setName] = useState<string | null>(null);
   const st = useStore.getState();
   return <div className="nav-actions">
@@ -247,14 +251,17 @@ function SiteActions({ site, current, close, back }: { site: Site; current: bool
       <input className="text-input" aria-label="Site name" value={name} onChange={(e) => setName(e.target.value)} autoFocus onFocus={(e) => e.target.select()} />
       <button className="btn primary" disabled={!name.trim()}>Rename</button>
     </form> : <>
-      <button className="row" onClick={() => { void st.favoriteSite(site.id, !site.favorite); back(); }}><Star filled={site.favorite} />{site.favorite ? "Unstar" : "Star site"}</button>
       <button className="row" onClick={() => setName(site.name)}><Pen />Rename…</button>
-      {current && <button className="row" onClick={() => { close(); void st.openRules(); }}><Book />Site memory</button>}
-      {tools && <>
-        <button className="row" onClick={() => { close(); void st.openSiteInEditor(site.id); }}><Code />Open in code editor</button>
-        <button className="row" onClick={() => { close(); void st.revealSite(site.id); }}><Folder />Reveal in Finder</button>
-      </>}
-      <button className="row remove" onClick={() => { close(); st.askRemoveSite(site.id); }}><Trash />Remove from sidebar…</button>
+      <button className="row" onClick={async () => {
+        close();
+        // RulesDialog reads and saves the current site only.
+        if (!current) await st.selectSite(site.id);
+        if (useStore.getState().currentSiteId === site.id) void st.openRules();
+      }}><Book />Site instructions</button>
+      <button className="row" onClick={() => { close(); void st.revealSite(site.id); }}><Folder />Open folder in Finder</button>
+      {showEditor && <button className="row" onClick={() => { close(); void st.openSiteInEditor(site.id); }}><Code />Open in editor</button>}
+      <button className="row" onClick={() => { void st.favoriteSite(site.id, !site.favorite); back(); }}><Star filled={site.favorite} />{site.favorite ? "Unstar" : "Star site"}</button>
+      <button className="row remove" onClick={() => { close(); st.askRemoveSite(site.id); }}><Trash />Remove…</button>
     </>}
   </div>;
 }

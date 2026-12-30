@@ -6,6 +6,29 @@ import { cx, relPath } from "../util";
 
 type PermItem = Extract<Item, { kind: "permission" }>;
 
+function actionLabel({ tool_name, input }: PermItem["request"]) {
+  if (Array.isArray(input?.files) && input.files.length > 1) return `Change ${input.files.length} files`;
+  switch (tool_name) {
+    case "Bash": {
+      // Only describe the whole command when it matches. A compound command may do more.
+      const command = String(input?.command ?? "").trim();
+      if (/^(?:(?:pnpm|npm) exec |npx )?tsc --noEmit$/.test(command)) return "Check the site’s code for errors";
+      if (/^(?:pnpm|npm|yarn) (?:run )?build$/.test(command)) return "Build the website";
+      if (/^(?:pnpm|npm|yarn) (?:run )?test$/.test(command)) return "Run the site’s tests";
+      return "Run a command on your Mac";
+    }
+    case "Write": return "Create or replace a file";
+    case "Edit": case "MultiEdit": case "NotebookEdit": return "Edit a file";
+    case "Read": return "Read a file";
+    case "LS": return "List the contents of a folder";
+    case "Glob": return "Find files by name";
+    case "Grep": return "Search inside files";
+    case "WebFetch": return "Read a web page";
+    case "WebSearch": return "Search the web";
+    default: return "Use a tool";
+  }
+}
+
 export function PermissionCard({ item, sessionId }: { item: PermItem; sessionId: string }) {
   const respond = useStore((s) => s.respondPermission);
   const root = useStore((s) => s.sites.find((x) => x.id === s.currentSiteId)?.path ?? "");
@@ -15,9 +38,7 @@ export function PermissionCard({ item, sessionId }: { item: PermItem; sessionId:
   const i = r.input || {};
   const [waiting, setWaiting] = useState(false);
   const file = relPath(String(i.file_path ?? ""), root);
-  const intent = Array.isArray(i.files) && i.files.length > 1 ? "Change " + i.files.length + " files" : r.tool_name === "Bash" ? "Run a command on your Mac"
-    : r.tool_name === "Write" ? "Create or replace a file"
-    : ["Edit", "MultiEdit"].includes(r.tool_name) ? "Edit a file" : "Use a tool";
+  const intent = actionLabel(r);
   const decide = async (allow: boolean) => {
     if (waiting) return;
     setWaiting(true);

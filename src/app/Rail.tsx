@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { DRAFT, useSessionsOfCurrentSite, useStore, usesCodex } from "./store";
+import { DRAFT, useSessionsOfCurrentSite, useStore } from "./store";
 import { useBoard } from "./boardStore";
 import { FEATURE_BOARD } from "../features";
-import { ago, cx } from "../util";
-import { Columns, Gear, Plus, Sparkle } from "../ui/Icons";
+import { cx } from "../util";
+import { Columns, Gear, Plus } from "../ui/Icons";
 import { newConversation } from "./ui";
+import { agentBlocked } from "./Checklist";
 import { Navigation } from "./Navigation";
 
 const SESSION_CAP = 12;
@@ -20,13 +21,11 @@ export function Rail() {
   const draftContinues = useStore((s) => (s.currentSessionId === DRAFT ? s.transcripts[DRAFT]?.overrides.continues ?? null : null));
   const currentSessionId = useStore((s) => s.currentSessionId);
   const openSession = useStore((s) => s.openSession);
-  const running = useStore((s) => s.running);
   const transcripts = useStore((s) => s.transcripts);
-  const claude = useStore((s) => s.claude);
-  const codex = useStore((s) => s.tools?.codex ?? null);
-  // a new chat starts on Codex when the default model is a GPT one, or when Claude Code is not installed
-  const codexActive = useStore(usesCodex);
+  const disconnected = useStore((s) => agentBlocked(s.tools));
   const setSettingsOpen = useStore((s) => s.setSettingsOpen);
+  // Keep the command palette and site shortcuts available on the full-window welcome screen.
+  if (!sites.length && !board) return <Navigation shortcutsOnly />;
   return (
     <aside className="pane rail">
       <div className="titlebar drag" data-tauri-drag-region />
@@ -40,25 +39,20 @@ export function Rail() {
         {currentSiteId && (
           <div>
             <div className="section-h">
-              <span>Conversations</span>
-              <span className="actions">
-                <button className="icon-btn" title="New conversation (⌘N)" aria-label="New conversation" onClick={newConversation}><Plus /></button>
-              </span>
+              <span>Chats</span>
+              <button className="new-chat" title="New chat (⌘N)" aria-label="New chat" onClick={newConversation}><Plus />New</button>
             </div>
             <div className="list">
               {currentSessionId === DRAFT && !draftContinues && (
-                <button className="row on" aria-current="true" onClick={newConversation}><Sparkle className="glyph" /><span className="t">New conversation</span></button>
+                <button className="row on" aria-current="true" onClick={newConversation}><span className="t">New chat</span></button>
               )}
-              {!currentSessionId && <div className="empty" role="status">Loading conversations…</div>}
+              {!currentSessionId && <div className="empty" role="status">Loading chats…</div>}
               {(showAll ? sessions : sessions.slice(0, SESSION_CAP)).map((s) => {
                 const busy = transcripts[s.id]?.busy;
-                const live = !!running[s.id];
                 return (
                   <button key={s.id} aria-current={s.id === currentSessionId || s.id === draftContinues || undefined} className={cx("row", (s.id === currentSessionId || s.id === draftContinues) && "on")} onClick={() => void openSession(s.id)} title={s.title}>
-                    <span className={cx("status-dot", busy && "busy", !busy && live && "live")} title={busy ? "Assistant working" : live ? "Assistant connected" : undefined} />
                     <span className="t">{s.title}</span>
-                    {s.id.startsWith("codex:") && <span className="backend" title="This conversation runs on Codex">GPT</span>}
-                    <span className="meta">{ago(s.lastModified)}</span>
+                    {busy && <span className="status-dot busy" role="img" aria-label="Assistant working" />}
                   </button>
                 );
               })}
@@ -70,21 +64,10 @@ export function Rail() {
         )}
       </div>
       <UpdateRow />
-      <div className="rail-foot">
-        {/* the CLI behind the conversation on screen: Codex for a codex: session, Claude Code otherwise */}
-        {codexActive ? (
-          <>
-            <span className={cx("status-dot", codex?.ok ? "live" : "")} />
-            <span className="t">{codex?.ok ? `Codex ${codex.version ?? ""}` : "Codex not found"}</span>
-          </>
-        ) : (
-          <>
-            <span className={cx("status-dot", claude?.ok ? "live" : "")} />
-            <span className="t">{claude?.ok ? `Claude Code ${claude.version ?? ""}` : "Claude Code not found"}</span>
-          </>
-        )}
-        <button className="icon-btn" title="Settings (⌘,)" aria-label="Settings" onClick={() => setSettingsOpen(true)}><Gear /></button>
-      </div>
+      <button className="rail-foot" title="Settings (⌘,)" onClick={() => setSettingsOpen(true)}>
+        <Gear />Settings
+        {disconnected && <span className="status-dot" role="img" aria-label="No assistant connected" title="No assistant connected" />}
+      </button>
     </aside>
   );
 }

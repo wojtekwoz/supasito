@@ -5,13 +5,14 @@ import { composer, composerKey, DRAFT, useSession, useSessionsOfCurrentSite, use
 import { retryText, type Item, type SessionState } from "../agent/transcript";
 import { EFFORT_HINTS, baseModel, codexDefault, effortsFor, isCodexModel, isEffort, modelShort, supportsFast } from "../models";
 import { Markdown } from "../ui/Markdown";
-import { Book, Bubble, Collapse, Crosshair, Doc, Folder, Globe, Minus, Plus, Pen, Robot, Search, Send, Signal, Sparkle, Stop, Terminal, X } from "../ui/Icons";
+import { Bubble, Collapse, Crosshair, Doc, Folder, Globe, Minus, Plus, Pen, Robot, Search, Send, Signal, Sparkle, Stop, Terminal, X } from "../ui/Icons";
 import { cx, fmtDuration, relPath } from "../util";
 import { PermissionCard, QuestionCard } from "./Approval";
 import { Checklist, agentBlocked, claudeUsable, codexUsable, toolsMissing, toolsWarn } from "./Checklist";
 import { UsageButton } from "./Usage";
 import type { Selection } from "../types";
 import { useShown } from "./ui";
+import { routeForFile } from "../routes";
 
 export function SessionPane() {
   const site = useSite();
@@ -27,9 +28,12 @@ export function SessionPane() {
   // a draft that continues a conversation on the other agent is still that conversation
   const draftContinues = useStore((s) => (s.currentSessionId === DRAFT ? s.transcripts[DRAFT]?.overrides.continues ?? null : null));
   const shownId = currentSessionId === DRAFT ? draftContinues : currentSessionId;
-  const openRules = useStore((s) => s.openRules);
-  const memoryActive = useStore((s) => s.memoryActive);
-  const title = shownId ? sessions.find((s) => s.id === shownId)?.title ?? (currentSessionId === DRAFT ? "New conversation" : "Conversation") : "New conversation";
+  // Keep the first prompt out of the header while it is the only exchange in a new chat.
+  const chat = sessions.find((s) => s.id === shownId);
+  const first = session?.items[0];
+  const echoesPrompt = chat && session && !session.resumed && first?.kind === "user" && first.text.startsWith(chat.title)
+    && !session.items.some((item) => item.kind === "user" && item !== first);
+  const title = echoesPrompt ? null : chat?.title;
   const full = useStore((s) => s.previewFull);
   const panelPos = useStore((s) => s.panelPos);
   const setPanelPos = useStore((s) => s.setPanelPos);
@@ -70,9 +74,6 @@ export function SessionPane() {
     <section className={cx("pane session", full && panelMin && "min")} ref={pane} style={full && panelPos ? { left: panelPos.left, bottom: panelPos.bottom } : undefined}>
       <div className="titlebar drag" data-tauri-drag-region>
         <span className="title" data-tauri-drag-region>{title}</span>
-        <button className="chip toggle memory" title="Site memory · CLAUDE.md" onClick={() => void openRules()}>
-          <Book />Site memory{memoryActive && <span className="memory-active" role="img" aria-label="Memory active" title="Memory active" />}
-        </button>
         {session?.busy && <button className="btn sm ghost" onClick={() => void interrupt()} title="Stop this request"><Stop /> Stop</button>}
       </div>
       {/* In full-width mode the pane floats; this grip along its top edge drags it, a double-click sends it back to the corner. Its
@@ -95,10 +96,12 @@ export function SessionPane() {
       {/* A pasted repository brought hooks or MCP servers of its own (PLAN §8e.10 D-e1): Claude Code ignores them until this says yes. */}
       {site.claudeTrust === "ask" && site.claudeExtras && !agentBlocked(tools) && !(full && panelMin) && (
         <div className="sync-bar trust-bar">
-          <span>This project brings its own Claude settings: {[
-            site.claudeExtras.commands ? `${site.claudeExtras.commands} command${site.claudeExtras.commands === 1 ? " that runs on its own" : "s that run on their own"}` : null,
-            site.claudeExtras.mcpServers ? `${site.claudeExtras.mcpServers} MCP server${site.claudeExtras.mcpServers === 1 ? "" : "s"}` : null,
-          ].filter(Boolean).join(" and ")}. Claude uses them only if you allow it.</span>
+          <span>This site includes saved instructions. Use them?
+            <small>They can {[
+              site.claudeExtras.commands && `run ${site.claudeExtras.commands} command${site.claudeExtras.commands === 1 ? "" : "s"} automatically`,
+              site.claudeExtras.mcpServers && `connect to ${site.claudeExtras.mcpServers} MCP server${site.claudeExtras.mcpServers === 1 ? "" : "s"}`,
+            ].filter(Boolean).join(" and ")}.</small>
+          </span>
           <button className="btn sm ghost" onClick={() => void answerClaudeTrust(site.id, false)}>Start without them</button>
           <button className="btn sm" onClick={() => void answerClaudeTrust(site.id, true)}>Use them</button>
         </div>
@@ -106,8 +109,8 @@ export function SessionPane() {
       {/* GitHub has commits this copy can't fast-forward to (PLAN §8e.11): Claude merges them, the user approves. */}
       {sync?.state === "behind" && !agentBlocked(tools) && !(full && panelMin) && (
         <div className="sync-bar">
-          <span>GitHub has {sync.behind} change{sync.behind === 1 ? "" : "s"} this copy doesn't have{sync.ahead ? `, and this copy has ${sync.ahead} GitHub doesn't` : sync.detail === "local" ? ", and edits here are in the way" : ""}.</span>
-          <button className="btn sm" disabled={!!session?.busy} onClick={() => void mergeFromRemote(site.id)}>Bring them in</button>
+          <span>Newer changes were published elsewhere. Update your copy first?</span>
+          <button className="btn sm" disabled={!!session?.busy} onClick={() => void mergeFromRemote(site.id)}>Update copy</button>
         </div>
       )}
       {agentBlocked(tools)
@@ -260,8 +263,8 @@ function Welcome() {
             </>
           )}
           <div className="actions">
-            <button className="btn primary" onClick={() => openAddSite(true)} title="Start a new site or paste a GitHub link"><Plus />Add site</button>
-            <button className="btn" onClick={() => void addSiteFromFolder()}><Folder />Open folder</button>
+            <button className="btn primary" onClick={() => void addSiteFromFolder()} title="Open a website folder on your Mac"><Folder />Open a website</button>
+            <button className="btn" onClick={() => openAddSite(true)} title="Start a new site or paste a GitHub link"><Plus />Start a new site</button>
           </div>
           {firstRun && !missing && !warn && <p className="tip">When you add a site, you’ll choose where to save it.</p>}
           <p className="tip">Paste a GitHub link with <kbd>⌘V</kbd></p>
@@ -279,8 +282,10 @@ function Transcript({ items, busy, root, sessionId }: { items: Item[]; busy: boo
   // position), so its end must be re-stuck when the layout changes.
   const full = useStore((s) => s.previewFull);
   const min = useStore((s) => s.panelMin);
-  const showSteps = useShown("steps");
-  const canPick = useStore((s) => !!s.currentSiteId && s.dev[s.currentSiteId]?.status === "ready");
+  // Until Developer mode has its own switch, the developer log is the opt-in.
+  const advanced = useShown("devLog");
+  const showSteps = useShown("steps") && advanced;
+  const showThinking = useShown("thinking") && advanced;
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -293,33 +298,35 @@ function Transcript({ items, busy, root, sessionId }: { items: Item[]; busy: boo
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [items, busy, full, min]);
 
-  // group consecutive tool items
+  // Group consecutive tools only in the detailed view. The result carries the turn summary.
   const groups: (Item | Item[])[] = [];
   for (const it of items) {
     const last = groups[groups.length - 1];
     if (it.kind === "tool") {
+      if (!showSteps) continue;
       if (Array.isArray(last)) last.push(it); else groups.push([it]);
     } else groups.push(it);
   }
 
+  const waiting = busy && !items.some((item) =>
+    (item.kind === "permission" && item.status === "pending") ||
+    (item.kind === "assistant" && item.streaming && (showThinking || item.text || item.phase !== "thinking")));
+
   return (
     <div className="transcript" ref={ref}>
-      {!groups.length && !busy && !full && sessionId === DRAFT && <div className="draft-hint">
-        <Bubble /><strong>What would you like to change?</strong>
-        <span>Describe an edit below{canPick && <> or pick an element in the preview with <kbd>⌘⇧E</kbd></>}.</span>
-      </div>}
-      {groups.map((g, i) => Array.isArray(g)
-        ? (showSteps ? <Steps key={"g" + i} items={g} root={root} /> : null)
-        : <Entry key={g.id} item={g} sessionId={sessionId} />)}
-      {busy && !items.some((i) => i.kind === "assistant" && i.streaming) && !items.some((i) => i.kind === "permission" && i.status === "pending") && (
+      {groups.map((g, i) => {
+        if (Array.isArray(g)) return <Steps key={"g" + i} items={g} root={root} />;
+        if (g.kind === "result") return <TurnEnd key={g.id} item={g} sessionId={sessionId} showSteps={showSteps} />;
+        return <Entry key={g.id} item={g} sessionId={sessionId} showThinking={showThinking} />;
+      })}
+      {waiting && (
         <div className="step" style={{ color: retry ? "var(--warn)" : "var(--ink-3)" }}><span className="st running" /><span className="label">{retry ? retryText(retry) : "Working…"}</span></div>
       )}
     </div>
   );
 }
 
-const Entry = memo(function Entry({ item, sessionId }: { item: Item; sessionId: string | null }) {
-  const showThinking = useShown("thinking");
+const Entry = memo(function Entry({ item, sessionId, showThinking }: { item: Item; sessionId: string | null; showThinking: boolean }) {
   switch (item.kind) {
     case "user":
       return (
@@ -336,6 +343,7 @@ const Entry = memo(function Entry({ item, sessionId }: { item: Item; sessionId: 
     case "assistant": {
       // While the reasoning streams it is shown open; once the answer starts it folds into a "Thinking" row.
       const live = item.streaming && !item.text;
+      if (!item.text && !showThinking && (!live || item.phase === "thinking")) return null;
       return (
         <div className="msg assistant">
           {!showThinking ? null : live && item.phase === "thinking"
@@ -350,8 +358,6 @@ const Entry = memo(function Entry({ item, sessionId }: { item: Item; sessionId: 
       return item.request.tool_name === "AskUserQuestion"
         ? <QuestionCard item={item} sessionId={sessionId!} />
         : <PermissionCard item={item} sessionId={sessionId!} />;
-    case "result":
-      return <TurnEnd item={item} sessionId={sessionId} />;
     case "notice":
       return <div className={cx("notice", item.tone === "error" && "error")}>{item.text}</div>;
     case "handoff":
@@ -361,7 +367,23 @@ const Entry = memo(function Entry({ item, sessionId }: { item: Item; sessionId: 
   }
 });
 
-function TurnEnd({ item, sessionId }: { item: Extract<Item, { kind: "result" }>; sessionId: string | null }) {
+function changeSummary(files: string[], root: string) {
+  if (!files.length) return "Done";
+  if (files.length === 1) {
+    const route = routeForFile(files[0], root);
+    if (route === "/") return "Updated the home page";
+    if (route && /^\/[a-z0-9_-]+$/i.test(route)) return `Updated the ${route.slice(1).replace(/[-_]+/g, " ")} page`;
+    if (/\.(css|scss|less)$/i.test(files[0])) return "Updated site styles";
+    const component = files[0].match(/(?:^|\/)components\/([a-z][a-z0-9_-]*)\.(?:tsx|jsx|vue|svelte|astro)$/i)?.[1];
+    if (component && component.toLowerCase() !== "index") {
+      const name = component.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_]+/g, " ").toLowerCase();
+      return `Updated the ${name}`;
+    }
+  }
+  return "Updated the site";
+}
+
+const TurnEnd = memo(function TurnEnd({ item, sessionId, showSteps }: { item: Extract<Item, { kind: "result" }>; sessionId: string | null; showSteps: boolean }) {
   const undoTurn = useStore((s) => s.undoTurn);
   const openDiff = useStore((s) => s.openDiff);
   const isGit = useStore((s) => (s.currentSiteId ? !!s.git[s.currentSiteId]?.isGit : false));
@@ -372,23 +394,25 @@ function TurnEnd({ item, sessionId }: { item: Extract<Item, { kind: "result" }>;
   const canUndo = turn?.sessionId === sessionId && turn?.resultId === item.id && isGit && n > 0 && !item.undone;
   // the model is named when it differs from the session's, or when several ran (subagents); "fast" when the request ran in fast mode
   const modelBit = item.models.length > 1 ? item.models.map(modelShort).join(" + ") : item.models[0] && (!sessionModel || baseModel(item.models[0]) !== baseModel(sessionModel)) ? modelShort(item.models[0]) : null;
-  const label = item.isError
-    ? item.text
-    : [item.stopped ? "Stopped" : "Done", item.durationMs != null && fmtDuration(item.durationMs), item.costUsd != null && item.costUsd > 0 && `$${item.costUsd.toFixed(3)}`, modelBit, item.speed === "fast" && "fast"].filter(Boolean).join(" · ");
+  const label = item.isError ? item.text : item.undone ? "Change undone" : item.stopped ? "Stopped" : changeSummary(item.files, root);
+  const details = showSteps ? [
+    item.durationMs != null && fmtDuration(item.durationMs), item.costUsd != null && item.costUsd > 0 && `$${item.costUsd.toFixed(3)}`, modelBit, item.speed === "fast" && "fast",
+  ].filter(Boolean).join(" · ") : "";
   return (
-    <div className={cx("turn-end", item.isError && "error")} title={item.files.map((f) => relPath(f, root)).join("\n")}>
-      <span>{label}</span>
-      {n > 0 && !item.isError && <button className="link-btn" onClick={() => void openDiff(item.files)} title="Show what changed">· {n} file{n === 1 ? "" : "s"} changed</button>}
+    <div className={cx("turn-end", item.isError && "error", (item.stopped || item.undone) && "muted")}
+      title={showSteps ? [details, ...item.files.map((f) => relPath(f, root))].filter(Boolean).join("\n") : undefined}>
+      {showSteps && n > 0 && !item.isError
+        ? <button className="turn-summary" onClick={() => void openDiff(item.files)} title="Show what changed">{label} · {n} file{n === 1 ? "" : "s"}</button>
+        : <span>{label}</span>}
       {canUndo && sessionId && (
         <button className="link-btn" onClick={async () => {
           const files = item.files.map((f) => (item.created.includes(f) ? "Remove " : "Restore ") + relPath(f, root));
           if (await confirmAction("Undo this change?", "These files will return to their state before the request. This includes any edits made to them during the request.\n\n" + files.join("\n"), "Undo change")) void undoTurn(sessionId, item.id);
         }}>Undo</button>
       )}
-      {item.undone && <span>· undone</span>}
     </div>
   );
-}
+});
 
 function toolGlyph(name: string) {
   switch (name) {
@@ -472,19 +496,14 @@ function Composer() {
   const setSelection = useStore((s) => s.setSelection);
   const addAttachments = useStore((s) => s.addAttachments);
   const removeAttachment = useStore((s) => s.removeAttachment);
-  const picking = useStore((s) => s.picking);
-  const setPicking = useStore((s) => s.setPicking);
-  const dev = useStore((s) => (s.currentSiteId ? s.dev[s.currentSiteId] : null));
   const claudeOk = useStore((s) => !!s.tools && !agentBlocked(s.tools));
-  const showPick = useShown("composerPick");
-  const showUsage = useShown("usage");
-  const showHint = useShown("hint");
+  const advanced = useShown("devLog");
+  const showUsage = useShown("usage") && advanced;
   const busy = !!session?.busy;
-  const canPick = dev?.status === "ready";
   const canSend = !loading && !sending && (text.trim().length > 0 || attachments.length > 0) && claudeOk;
   const [cmdIndex, setCmdIndex] = useState(0);
   const [dismissed, setDismissed] = useState("");
-  const slashMatch = /^\/([\w:-]*)$/.exec(text);
+  const slashMatch = advanced && /^\/([\w:-]*)$/.exec(text);
   const commands = session?.commands ?? [];
   const suggestions = slashMatch && dismissed !== text ? commands.filter((c) => c.toLowerCase().startsWith(slashMatch[1].toLowerCase())).slice(0, 8) : [];
   const pickCommand = (c: string) => { setText(`/${c} `); setCmdIndex(0); ref.current?.focus(); };
@@ -536,7 +555,7 @@ function Composer() {
           value={text}
           disabled={loading}
           aria-label="Message your assistant"
-          placeholder={loading ? "Opening conversation…" : attachments.length ? "What should your assistant do with this image?" : selection ? "What should change about this element?" : "Tell Supasito what to change…"}
+          placeholder={loading ? "Opening conversation…" : "Describe what you'd like to change…"}
           onChange={(e) => { setDismissed(""); setText(e.target.value); }}
           onPaste={(e) => { const files = Array.from(e.clipboardData.files); if (files.length) { e.preventDefault(); onFiles(files); } }}
           onKeyDown={(e) => {
@@ -560,14 +579,13 @@ function Composer() {
           </div>
         )}
         <div className="bar">
-          {showPick && <button className={cx("icon-btn", picking && "on")} disabled={!canPick} title={canPick ? "Pick an element in the preview (⌘⇧E)" : "Preview must be running to pick"} aria-label={canPick ? "Pick an element in the preview (⌘⇧E)" : "Preview must be running to pick"} onClick={() => setPicking(!picking)}><Crosshair /></button>}
-          {/* A hidden hint still speaks up while something transient is going on: a drop or a pick in progress. */}
           {sending && <span role="status" className="hint">Sending…</span>}
-          {!sending && (showHint || dragging || picking) && <span className="hint">{dragging ? "Drop the image to attach it" : picking ? "Click an element in the preview · Esc to cancel" : busy ? "Enter queues your next message" : "Enter to send · Shift+Enter for a new line · paste or drop an image"}</span>}
+          {!sending && dragging && <span className="hint">Drop the image to attach it</span>}
           <span className="sp" />
           {showUsage && <UsageButton />}
-          {busy && <button className="send stop" title="Stop" aria-label="Stop" onClick={() => void interrupt()}><Stop /></button>}
-          <button className="send" title={busy ? "Queue" : "Send"} aria-label={busy ? "Queue" : "Send"} disabled={!canSend} onClick={submit}><Send /></button>
+          {busy
+            ? <button className="send stop" title="Stop" aria-label="Stop" onClick={() => void interrupt()}><Stop /></button>
+            : <button className="send" title="Send" aria-label="Send" disabled={!canSend} onClick={submit}><Send /></button>}
         </div>
       </div>
     </div>
